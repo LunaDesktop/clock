@@ -1,48 +1,60 @@
 # Luna Time (`luna-clock`)
 
-Zegar lokalny i światowy, minutnik, stoper oraz prywatny kalendarz środowiska
-Luna na libLunie. Nazwa wyświetlana w launcherze i pasku tytułu to **Czas**
-(ang. **Time**); binarka i App ID pozostały jako `luna-clock` / `eu.luna.Clock`
-dla zgodności z panelem.
+A local and world clock, timer, stopwatch and private calendar for the Luna
+environment, built on libLuna. The name displayed in the launcher and title bar is **Czas**
+(English: **Time**); the binary and App ID remain `luna-clock` / `eu.luna.Clock`
+for compatibility with the panel.
 
 ```sh
-cargo run                       # bieżący dzień
-cargo run -- --date 2026-12-24  # otwiera kalendarz na wybranym dniu
-cargo run -- --tab stopwatch    # od razu na stronie stopera
+cargo run                       # current day
+cargo run -- --date 2026-12-24  # opens the calendar on the chosen day
+cargo run -- --tab stopwatch    # jumps straight to the stopwatch page
 cargo test --lib
-cargo run --bin preview         # zrzuty do ../../docs/images/clock-*.png
+cargo run --bin preview         # screenshots into ../../docs/images/clock-*.png
 ```
 
-## Funkcje
+## Features
 
-- **Zegar** — duży czas lokalny (12/24 h, sekundy), data, strefa, najbliższe
-  wydarzenie dnia, kilka zegarów światowych (strefy IANA z DST).
-- **Minutnik** — dowolne godziny/minuty/sekundy, presety, start/pauza/reset,
-  pasek postępu, powiadomienie i dźwięk o końcu (przełącznik „Dźwięk minutnika”).
-- **Stoper** — start/pauza, okrążenia z międzyczasem, reset.
-- **Kalendarz** — miesiąc z kropkami wydarzeń i świąt, dodawanie/edycja/usuwanie
-  wydarzeń, wydarzenia całodniowe i minutowe, import/eksport `.ics`.
-- **Automatyczny motyw** — ciemno/jasno od wybranych godzin; harmonogram czyta
-  także powłoka Luny, więc działa po zamknięciu aplikacji.
-- **Widget pod paskiem** — zamknięcie aplikacji z działającym minutnikiem/stoperem
-  zostawia kompaktową kartę pod panelem; kliknięcie wraca do właściwej strony.
-  Po zakończeniu odliczania widget znika, a informacja trafia do powiadomień.
+- **Clock** — large local time (12/24 h, seconds), date, time zone, the nearest
+  event of the day, several world clocks (IANA zones with DST).
+- **Timer** — any hours/minutes/seconds, presets, start/pause/reset,
+  progress bar, notification and sound at the end ("Timer sound" toggle).
+- **Stopwatch** — start/pause, laps with split times, reset.
+- **Calendar** — month with event and holiday dots, adding/editing/deleting
+  events, all-day and timed events, `.ics` import/export.
+- **Automatic theme** — dark/light based on the chosen hours; the schedule is also read
+  by the Luna shell, so it keeps working after the app is closed.
+- **Widget under the bar** — closing the app while a timer/stopwatch is running
+  leaves a compact card below the panel; clicking it returns to the right page.
+  When the countdown finishes, the widget disappears and a notification is shown.
 
-## Prywatność
+## Privacy
 
-Wydarzenia są zapisywane wyłącznie w
-`$XDG_DATA_HOME/luna/clock/events.tsv`, a stan aktywnego licznika w
-`active.conf` (oba `0600`). Święta są liczone **offline** z
-wbudowanych reguł — aplikacja nie wykonuje żadnych zapytań sieciowych i nie
-wysyła danych. Import `.ics` czyta tylko wskazany plik lokalny.
+Events are stored exclusively in
+`$XDG_DATA_HOME/luna/clock/events.tsv`, and the state of the active timer in
+`active.conf` (both `0600`). Holidays are computed **offline** from
+built-in rules — the app makes no network requests and does not
+send any data. `.ics` import only reads the specified local file.
 
-Panel współpracuje z aplikacją przez ten sam plik wydarzeń: pokazuje kropki
-i plan wybranego dnia, a także — na podstawie `clock.conf`/wykrytego kraju —
-**święta** (osobne kropki i nazwę w planie dnia) oraz przycisk **Open calendar**.
+The panel works with the app through the same events file: it shows dots
+and the selected day's schedule, as well as — based on `clock.conf`/the detected country —
+**holidays** (separate dots and a name in the day's schedule) and an **Open calendar** button.
 
-Pełny opis: [`docs/clock.md`](../../docs/clock.md).
+Full description: [`docs/clock.md`](https://github.com/LunaDesktop/monorepo/blob/main/docs/clock.md).
 
-## Licencja
+## Screenshots
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
+![Luna Time clock](docs/images/clock-clock.png)
+
+![Timer](docs/images/clock-timer.png)
+
+![Stopwatch](docs/images/clock-stopwatch.png)
+
+![Calendar](docs/images/clock-calendar.png)
+
+![Settings](docs/images/clock-settings.png)
+
+## License
+
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
 © 2026 Luna Project.
