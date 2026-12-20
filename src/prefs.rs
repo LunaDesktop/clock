@@ -30,6 +30,8 @@ pub struct Prefs {
     pub world_clocks: Vec<String>,
     /// Domyślny czas minutnika w minutach.
     pub timer_minutes: u32,
+    /// Czy minutnik ma odegrać dźwięk po zakończeniu odliczania.
+    pub timer_sound: bool,
     /// Format daty: zakres pól, cyfry/napisy, kolejność i separator.
     pub date_format: DateFormat,
 }
@@ -46,6 +48,7 @@ impl Default for Prefs {
             use_24h: true,
             world_clocks: Vec::new(),
             timer_minutes: 5,
+            timer_sound: true,
             date_format: DateFormat::default(),
         }
     }
@@ -118,6 +121,7 @@ impl Prefs {
                         prefs.timer_minutes = minutes.clamp(1, 24 * 60);
                     }
                 }
+                "timer_sound" => prefs.timer_sound = truthy(&value),
                 "world_clock" => {
                     if let Some(zone) = valid_zone(&value) {
                         if !prefs
@@ -169,6 +173,7 @@ impl Prefs {
             "timer_minutes = {}\n",
             self.timer_minutes.clamp(1, 1440)
         ));
+        out.push_str(&format!("timer_sound = {}\n", u8::from(self.timer_sound)));
         for zone in &self.world_clocks {
             if let Some(zone) = valid_zone(zone) {
                 out.push_str(&format!("world_clock = {zone}\n"));
@@ -286,7 +291,7 @@ mod tests {
 
     #[test]
     fn parses_and_renders_roundtrip() {
-        let text = "auto_theme=1\ndark_hour=21\nlight_hour=6\nshow_holidays=0\ncountry=pl\nshow_seconds=0\nuse_24h=0\ntimer_minutes=25\nworld_clock=Europe/Warsaw\nworld_clock=America/New_York\nworld_clock=Europe/Warsaw\n";
+        let text = "auto_theme=1\ndark_hour=21\nlight_hour=6\nshow_holidays=0\ncountry=pl\nshow_seconds=0\nuse_24h=0\ntimer_minutes=25\ntimer_sound=0\nworld_clock=Europe/Warsaw\nworld_clock=America/New_York\nworld_clock=Europe/Warsaw\n";
         let prefs = Prefs::parse(text);
         assert!(prefs.auto_theme);
         assert_eq!(prefs.dark_hour, 21);
@@ -296,7 +301,9 @@ mod tests {
         assert!(!prefs.show_seconds);
         assert!(!prefs.use_24h);
         assert_eq!(prefs.timer_minutes, 25);
+        assert!(!prefs.timer_sound);
         assert_eq!(prefs.world_clocks.len(), 2);
+        assert!(Prefs::default().timer_sound);
         let reparsed = Prefs::parse(&prefs.render());
         assert_eq!(reparsed, prefs);
     }

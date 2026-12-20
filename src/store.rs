@@ -272,24 +272,8 @@ impl EventStore {
 
     /// Import podstawowych `VEVENT` z pliku iCalendar. Zwraca liczbę nowych wpisów.
     pub fn import_ics(&mut self, text: &str) -> usize {
-        let lines = unfold_ics(text);
         let mut added = 0;
-        let mut start = None;
-        for (index, line) in lines.iter().enumerate() {
-            let line = line.trim();
-            if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
-                start = Some(index);
-                continue;
-            }
-            if !line.eq_ignore_ascii_case("END:VEVENT") {
-                continue;
-            }
-            let Some(begin) = start.take() else {
-                continue;
-            };
-            let Some(parsed) = parse_vevent(&lines[begin..=index]) else {
-                continue;
-            };
+        for parsed in parse_ics_events(text) {
             let duplicate = self.events.iter().any(|event| {
                 event.date == parsed.date
                     && event.start_minute == parsed.start_minute
@@ -351,6 +335,33 @@ fn event_sort_key(event: &Event) -> (i64, u32, u64) {
         event.start_minute.unwrap_or(0),
         event.id,
     )
+}
+
+/// Parsuje wszystkie zdarzenia `VEVENT` z tekstu iCalendar (bez zapisu).
+///
+/// Zwrócone `Event` mają `id = 0`; identyfikator nadaje magazyn lokalny
+/// albo subskrypcja.
+pub fn parse_ics_events(text: &str) -> Vec<Event> {
+    let lines = unfold_ics(text);
+    let mut out = Vec::new();
+    let mut start = None;
+    for (index, line) in lines.iter().enumerate() {
+        let line = line.trim();
+        if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
+            start = Some(index);
+            continue;
+        }
+        if !line.eq_ignore_ascii_case("END:VEVENT") {
+            continue;
+        }
+        let Some(begin) = start.take() else {
+            continue;
+        };
+        if let Some(parsed) = parse_vevent(&lines[begin..=index]) {
+            out.push(parsed);
+        }
+    }
+    out
 }
 
 fn parse_line(line: &str) -> Option<Event> {

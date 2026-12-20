@@ -7,7 +7,8 @@ use libluna_core::{
     ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
     WindowEvent,
 };
-use libluna_render::{Scene, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     clipboard_command, Button, ButtonVariant, ControlsSide, Entry, HeaderBar, PaintCtx, Switch,
     TextClipboardCommand, TitleAlign, ViewSwitcher, WindowControl,
@@ -43,10 +44,11 @@ struct Chrome {
     content: Rect,
 }
 
-fn chrome(size: Size, theme: &Theme, text: &TextEngine) -> Chrome {
+fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome {
+    let title = app.tr("Time");
     let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
     let header_bar = HeaderBar::new()
-        .title(libluna_i18n::tr("Clock"))
+        .title(title.clone())
         .title_align(TitleAlign::Start)
         .controls(ControlsSide::Right);
     let available = header_bar.controls_layout(header, theme).content;
@@ -54,11 +56,7 @@ fn chrome(size: Size, theme: &Theme, text: &TextEngine) -> Chrome {
     // Zostawiamy tytułowi miejsce po lewej, a przełącznik stron wyrównujemy
     // w pozostałej części paska (jak AdwViewSwitcher w headerbarze).
     let title_width = text
-        .measure(
-            &libluna_i18n::tr("Clock"),
-            theme.typography.body.size,
-            weight::BOLD,
-        )
+        .measure(&title, theme.typography.body.size, weight::BOLD)
         .width;
     let title_end = available.x() + title_width + 20.0;
     let free = (available.right() - title_end).max(0.0);
@@ -82,6 +80,18 @@ fn chrome(size: Size, theme: &Theme, text: &TextEngine) -> Chrome {
         tabs,
         content,
     }
+}
+
+/// Prostokąt przycisku menu w pasku tytułu (dla podglądów headless).
+pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    let header = chrome(app, size, theme, text).header;
+    let side = (theme.metrics.headerbar.height - 8.0).clamp(26.0, 34.0);
+    Rect::from_xywh(
+        header.right() - side - 8.0,
+        header.center().y - side / 2.0,
+        side,
+        side,
+    )
 }
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
@@ -199,16 +209,16 @@ fn paint_wrapped(
     y
 }
 
-fn format_date(format: DateFormat, date: CivilDate, weekday: bool) -> String {
+fn format_date(format: DateFormat, date: CivilDate, weekday: bool, i18n: &LunaI18n) -> String {
     if weekday {
-        format.full(date)
+        format.full(date, i18n)
     } else {
-        format.date(date)
+        format.date(date, i18n)
     }
 }
 
-fn format_month(year: i32, month: u32) -> String {
-    format!("{} {}", libluna_i18n::tr(month_name_key(month)), year)
+fn format_month(app: &App, year: i32, month: u32) -> String {
+    format!("{} {}", app.tr(month_name_key(month)), year)
 }
 
 fn duration_label(minutes: u32) -> String {
@@ -223,29 +233,29 @@ fn duration_label(minutes: u32) -> String {
 
 fn status_label(app: &App) -> String {
     if app.timer.finished {
-        libluna_i18n::tr("Finished").to_owned()
+        app.tr("Finished")
     } else if app.timer.running {
-        libluna_i18n::tr("Running").to_owned()
+        app.tr("Running")
     } else if app.timer.remaining() < app.timer.duration {
-        libluna_i18n::tr("Paused").to_owned()
+        app.tr("Paused")
     } else {
-        libluna_i18n::tr("Ready").to_owned()
+        app.tr("Ready")
     }
 }
 
 /// Rysuje całą klatkę i zbiera regiony kliknięć.
-pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     app.hits.clear();
     app.modal_rect = None;
 
-    let layout = chrome(size, theme, text);
+    let layout = chrome(app, size, theme, text);
     let mut ctx = PaintCtx::new(scene, theme, text);
 
     ctx.scene
         .fill_rect(Rect::from_size(size), theme.colors.window_bg);
 
     HeaderBar::new()
-        .title(libluna_i18n::tr("Clock"))
+        .title(app.tr("Time"))
         .title_align(TitleAlign::Start)
         .controls(ControlsSide::Right)
         .paint(&mut ctx, layout.header, app.controls_hover);
@@ -268,10 +278,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
 }
 
 fn paint_tabs(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
-    let labels: Vec<String> = Tab::ALL
-        .iter()
-        .map(|tab| libluna_i18n::tr(tab.title_key()))
-        .collect();
+    let labels: Vec<String> = Tab::ALL.iter().map(|tab| app.tr(tab.title_key())).collect();
     let mut switcher = ViewSwitcher::new(labels);
     switcher.set_selected(app.tab.index());
     if let Some(point) = app.pointer {
@@ -330,7 +337,7 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         local.x() + 24.0,
         local.y() + 30.0,
-        &libluna_i18n::tr("Local time"),
+        &app.tr("Local time"),
         theme.colors.dim_text,
     );
 
@@ -352,7 +359,12 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     ctx.label_center(
         local.center().x,
         local.y() + local.height() * 0.38 + size * 0.72,
-        &format_date(app.prefs.date_format, app.now.date, true),
+        &format_date(
+            app.prefs.date_format,
+            app.now.date,
+            true,
+            &app.i18n().borrow(),
+        ),
         theme.typography.body.size,
         weight::NORMAL,
         theme.colors.text,
@@ -386,13 +398,13 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         Some(event) => match event.start_minute {
             Some(_) => format!(
                 "{} {} · {}",
-                libluna_i18n::tr("Next"),
+                app.tr("Next"),
                 event.start_label(app.prefs.use_24h),
                 event.title
             ),
-            None => format!("{} · {}", libluna_i18n::tr("All day"), event.title),
+            None => format!("{} · {}", app.tr("All day"), event.title),
         },
-        None => libluna_i18n::tr("No events today").to_owned(),
+        None => app.tr("No events today").to_owned(),
     };
     ctx.label_center(
         local.center().x,
@@ -412,7 +424,7 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         ctx,
         card.x() + 20.0,
         card.y() + 30.0,
-        &libluna_i18n::tr("World clocks"),
+        &app.tr("World clocks"),
     );
 
     let pad = 20.0;
@@ -427,7 +439,7 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             ctx,
             card.x() + pad,
             list_top + 14.0,
-            &libluna_i18n::tr("Add a time zone to see it here."),
+            &app.tr("Add a time zone to see it here."),
             theme.colors.dim_text,
         );
     }
@@ -482,7 +494,7 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             list_bottom,
             &format!(
                 "{} +{}",
-                libluna_i18n::tr("More time zones"),
+                app.tr("More time zones"),
                 app.zone_times.len() - max_rows
             ),
             theme.colors.dim_text,
@@ -499,7 +511,7 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         ctx,
         app,
         add,
-        &libluna_i18n::tr("Add time zone"),
+        &app.tr("Add time zone"),
         ButtonVariant::Default,
     );
     hit(app, Action::AddZone, add);
@@ -516,12 +528,7 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         area.height().min(500.0),
     );
     paint_card(ctx, card);
-    heading(
-        ctx,
-        card.x() + 24.0,
-        card.y() + 28.0,
-        &libluna_i18n::tr("Timer"),
-    );
+    heading(ctx, card.x() + 24.0, card.y() + 28.0, &app.tr("Timer"));
 
     let remaining = app.timer.remaining();
     let time = format_timer(remaining);
@@ -563,7 +570,7 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         card.x() + 24.0,
         card.y() + 226.0,
-        &libluna_i18n::tr("Quick presets (minutes)"),
+        &app.tr("Quick presets (minutes)"),
         theme.colors.dim_text,
     );
     let presets = [1u32, 3, 5, 10, 15, 25, 30, 60];
@@ -621,12 +628,24 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx.label_center(
             gx + group_w / 2.0,
             gy + 48.0,
-            &libluna_i18n::tr(label),
+            &app.tr(label),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
         );
     }
+
+    paint_switch_row(
+        app,
+        ctx,
+        card.x() + 24.0,
+        card.y() + 370.0,
+        card.width() - 48.0,
+        &app.tr("Timer sound"),
+        app.prefs.timer_sound,
+        Action::TimerSound,
+        theme,
+    );
 
     let button_h = 40.0;
     let start_w = 160.0;
@@ -640,20 +659,14 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     );
     let reset = Rect::from_xywh(start.right() + 10.0, start.y(), reset_w, button_h);
     let start_label = if app.timer.running {
-        libluna_i18n::tr("Pause")
+        app.tr("Pause")
     } else if app.timer.finished {
-        libluna_i18n::tr("Restart")
+        app.tr("Restart")
     } else {
-        libluna_i18n::tr("Start")
+        app.tr("Start")
     };
     paint_button(ctx, app, start, &start_label, ButtonVariant::Suggested);
-    paint_button(
-        ctx,
-        app,
-        reset,
-        &libluna_i18n::tr("Reset"),
-        ButtonVariant::Flat,
-    );
+    paint_button(ctx, app, reset, &app.tr("Reset"), ButtonVariant::Flat);
     hit(app, Action::TimerToggle, start);
     hit(app, Action::TimerReset, reset);
 }
@@ -669,12 +682,7 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         area.height().min(430.0),
     );
     paint_card(ctx, card);
-    heading(
-        ctx,
-        card.x() + 24.0,
-        card.y() + 28.0,
-        &libluna_i18n::tr("Stopwatch"),
-    );
+    heading(ctx, card.x() + 24.0, card.y() + 28.0, &app.tr("Stopwatch"));
 
     let elapsed = app.stopwatch.elapsed();
     let time = format_stopwatch(elapsed);
@@ -687,11 +695,11 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         theme.colors.text,
     );
     let watch_status = if app.stopwatch.running {
-        libluna_i18n::tr("Running")
+        app.tr("Running")
     } else if app.stopwatch.is_empty() {
-        libluna_i18n::tr("Ready")
+        app.tr("Ready")
     } else {
-        libluna_i18n::tr("Paused")
+        app.tr("Paused")
     };
     ctx.label_center(
         card.center().x,
@@ -710,19 +718,13 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let lap = Rect::from_xywh(start.right() + gap, y, button_w, button_h);
     let reset = Rect::from_xywh(lap.right() + gap, y, button_w, button_h);
     let start_label = if app.stopwatch.running {
-        libluna_i18n::tr("Pause")
+        app.tr("Pause")
     } else {
-        libluna_i18n::tr("Start")
+        app.tr("Start")
     };
     paint_button(ctx, app, start, &start_label, ButtonVariant::Suggested);
-    paint_button(ctx, app, lap, &libluna_i18n::tr("Lap"), ButtonVariant::Flat);
-    paint_button(
-        ctx,
-        app,
-        reset,
-        &libluna_i18n::tr("Reset"),
-        ButtonVariant::Flat,
-    );
+    paint_button(ctx, app, lap, &app.tr("Lap"), ButtonVariant::Flat);
+    paint_button(ctx, app, reset, &app.tr("Reset"), ButtonVariant::Flat);
     hit(app, Action::WatchToggle, start);
     hit(app, Action::WatchLap, lap);
     hit(app, Action::WatchReset, reset);
@@ -735,7 +737,7 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             ctx,
             card.x() + 24.0,
             list_top + 12.0,
-            &libluna_i18n::tr("Press Lap to record a split."),
+            &app.tr("Press Lap to record a split."),
             theme.colors.dim_text,
         );
         return;
@@ -758,7 +760,7 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx.label_left(
             row.x() + 8.0,
             row.center().y,
-            &format!("{} {}", libluna_i18n::tr("Lap"), total_laps - index),
+            &format!("{} {}", app.tr("Lap"), total_laps - index),
             theme.typography.caption.size,
             weight::MEDIUM,
             theme.colors.dim_text,
@@ -820,13 +822,7 @@ fn paint_calendar(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let today = Rect::from_xywh(next.x() - 8.0 - today_w, header_y, today_w, nav);
     paint_small_button(ctx, app, prev, "‹");
     paint_small_button(ctx, app, next, "›");
-    paint_button(
-        ctx,
-        app,
-        today,
-        &libluna_i18n::tr("Today"),
-        ButtonVariant::Flat,
-    );
+    paint_button(ctx, app, today, &app.tr("Today"), ButtonVariant::Flat);
     hit(app, Action::MonthPrev, prev);
     hit(app, Action::MonthNext, next);
     hit(app, Action::Today, today);
@@ -834,7 +830,7 @@ fn paint_calendar(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     ctx.label_left(
         prev.right() + 14.0,
         header_y + nav / 2.0,
-        &format_month(app.calendar.year(), app.calendar.month()),
+        &format_month(app, app.calendar.year(), app.calendar.month()),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -846,9 +842,7 @@ fn paint_calendar(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         month_card.width() - 32.0,
         month_card.height() - (header_y - month_card.y()) - nav - 12.0 - 14.0,
     );
-    let weekdays: Vec<String> = (0..7)
-        .map(|day| libluna_i18n::tr(weekday_short_key(day)))
-        .collect();
+    let weekdays: Vec<String> = (0..7).map(|day| app.tr(weekday_short_key(day))).collect();
     app.calendar.paint(ctx, cal_rect, "", &weekdays);
 
     // Kropki wydarzeń i świąt + dzisiejszy pierścień.
@@ -902,7 +896,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
     ctx.label_left(
         card.x() + pad,
         card.y() + 30.0,
-        &format_date(app.prefs.date_format, date, true),
+        &format_date(app.prefs.date_format, date, true, &app.i18n().borrow()),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -915,7 +909,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             ctx,
             card.x() + pad,
             y,
-            &libluna_i18n::tr("Holidays"),
+            &app.tr("Holidays"),
             theme.colors.warning,
         );
         y += 20.0;
@@ -928,7 +922,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             ctx.label_left(
                 card.x() + pad + 14.0,
                 y,
-                &libluna_i18n::tr(name),
+                &app.tr(name),
                 theme.typography.body.size,
                 weight::NORMAL,
                 theme.colors.text,
@@ -951,7 +945,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         ctx,
         card.x() + pad,
         y,
-        &libluna_i18n::tr("Events"),
+        &app.tr("Events"),
         theme.colors.dim_text,
     );
     y += 18.0;
@@ -961,7 +955,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         ctx.label_left(
             card.x() + pad,
             y + 8.0,
-            &libluna_i18n::tr("No events for this day."),
+            &app.tr("No events for this day."),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -985,7 +979,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             }
             let time_text = match event.start_minute {
                 Some(_) => event.start_label(app.prefs.use_24h),
-                None => libluna_i18n::tr("All day"),
+                None => app.tr("All day"),
             };
             let time_width = ctx.measure(&time_text, theme.typography.caption.size, weight::MEDIUM);
             let title_x = row.x() + 8.0 + time_width.max(28.0) + 12.0;
@@ -1024,11 +1018,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
                 ctx,
                 card.x() + pad,
                 list_bottom - 8.0,
-                &format!(
-                    "{} +{}",
-                    libluna_i18n::tr("More events"),
-                    events.len() - max_rows
-                ),
+                &format!("{} +{}", app.tr("More events"), events.len() - max_rows),
                 theme.colors.dim_text,
             );
         }
@@ -1038,7 +1028,7 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         ctx,
         app,
         add,
-        &libluna_i18n::tr("Add event"),
+        &app.tr("Add event"),
         ButtonVariant::Suggested,
     );
     hit(app, Action::NewEvent, add);
@@ -1082,7 +1072,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         appearance.x() + pad,
         appearance.y() + 30.0,
-        &libluna_i18n::tr("Appearance"),
+        &app.tr("Appearance"),
     );
     let auto_row = Rect::from_xywh(
         appearance.x() + pad,
@@ -1093,7 +1083,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     ctx.label_left(
         auto_row.x(),
         auto_row.center().y,
-        &libluna_i18n::tr("Automatic theme"),
+        &app.tr("Automatic theme"),
         theme.typography.body.size,
         weight::MEDIUM,
         theme.colors.text,
@@ -1112,9 +1102,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         appearance.x() + pad,
         appearance.y() + 82.0,
         appearance.width() - pad * 2.0,
-        &libluna_i18n::tr(
-            "Switches the system appearance at fixed hours. Works when Luna is set to Auto.",
-        ),
+        &app.tr("Switches the system appearance at fixed hours. Works when Luna is set to Auto."),
         theme.typography.caption.size,
         theme.colors.dim_text,
         15.0,
@@ -1126,7 +1114,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         appearance.x() + pad,
         appearance.y() + 132.0,
         appearance.width() - pad * 2.0,
-        &libluna_i18n::tr("Dark theme from"),
+        &app.tr("Dark theme from"),
         app.prefs.dark_hour,
         Action::DarkHour(-1),
         Action::DarkHour(1),
@@ -1138,7 +1126,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         appearance.x() + pad,
         appearance.y() + 174.0,
         appearance.width() - pad * 2.0,
-        &libluna_i18n::tr("Light theme from"),
+        &app.tr("Light theme from"),
         app.prefs.light_hour,
         Action::LightHour(-1),
         Action::LightHour(1),
@@ -1156,26 +1144,21 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             ctx,
             app,
             apply,
-            &libluna_i18n::tr("Apply now"),
+            &app.tr("Apply now"),
             ButtonVariant::Default,
         );
         hit(app, Action::ApplyTheme, apply);
     }
 
     // Zegar.
-    heading(
-        ctx,
-        clock.x() + pad,
-        clock.y() + 28.0,
-        &libluna_i18n::tr("Clock"),
-    );
+    heading(ctx, clock.x() + pad, clock.y() + 28.0, &app.tr("Clock"));
     paint_switch_row(
         app,
         ctx,
         clock.x() + pad,
         clock.y() + 58.0,
         clock.width() - pad * 2.0,
-        &libluna_i18n::tr("Show seconds"),
+        &app.tr("Show seconds"),
         app.prefs.show_seconds,
         Action::ShowSeconds,
         theme,
@@ -1186,7 +1169,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         clock.x() + pad,
         clock.y() + 98.0,
         clock.width() - pad * 2.0,
-        &libluna_i18n::tr("24-hour clock"),
+        &app.tr("24-hour clock"),
         app.prefs.use_24h,
         Action::Use24h,
         theme,
@@ -1197,14 +1180,14 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         privacy.x() + pad,
         privacy.y() + 28.0,
-        &libluna_i18n::tr("Privacy"),
+        &app.tr("Privacy"),
     );
     let mut y = paint_wrapped(
         ctx,
         privacy.x() + pad,
         privacy.y() + 52.0,
         privacy.width() - pad * 2.0,
-        &libluna_i18n::tr(
+        &app.tr(
             "All events are stored only on this device. Holidays are calculated offline from built-in rules — Luna Clock never sends your data anywhere.",
         ),
         theme.typography.caption.size,
@@ -1216,11 +1199,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         privacy.x() + pad,
         y,
-        &format!(
-            "{}: {}",
-            libluna_i18n::tr("Events stored"),
-            app.events.len()
-        ),
+        &format!("{}: {}", app.tr("Events stored"), app.events.len()),
         theme.colors.dim_text,
     );
     y += 20.0;
@@ -1239,13 +1218,13 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         calendar.x() + pad,
         calendar.y() + 30.0,
-        &libluna_i18n::tr("Calendar"),
+        &app.tr("Calendar"),
     );
     caption(
         ctx,
         calendar.x() + pad,
         calendar.y() + 62.0,
-        &libluna_i18n::tr("Country"),
+        &app.tr("Country"),
         theme.colors.dim_text,
     );
     ctx.label_left(
@@ -1262,13 +1241,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         96.0,
         32.0,
     );
-    paint_button(
-        ctx,
-        app,
-        change,
-        &libluna_i18n::tr("Change"),
-        ButtonVariant::Flat,
-    );
+    paint_button(ctx, app, change, &app.tr("Change"), ButtonVariant::Flat);
     hit(app, Action::PickCountry, change);
 
     let detect = Rect::from_xywh(
@@ -1280,8 +1253,8 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     if app.detected_country.is_some() {
         let text = format!(
             "{}: {} ({})",
-            libluna_i18n::tr("Detected"),
-            libluna_i18n::tr(holidays::country_name(app.detected_country.unwrap_or(""))),
+            app.tr("Detected"),
+            app.tr(holidays::country_name(app.detected_country.unwrap_or(""))),
             app.detected_country.unwrap_or("")
         );
         ctx.label_left(
@@ -1297,7 +1270,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             ctx,
             app,
             use_detected,
-            &libluna_i18n::tr("Use detected"),
+            &app.tr("Use detected"),
             ButtonVariant::Flat,
         );
         hit(app, Action::DetectCountry, use_detected);
@@ -1306,7 +1279,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             ctx,
             detect.x(),
             detect.center().y,
-            &libluna_i18n::tr("Country is detected from your language and time zone."),
+            &app.tr("Country is detected from your language and time zone."),
             theme.colors.dim_text,
         );
     }
@@ -1317,7 +1290,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         calendar.x() + pad,
         calendar.y() + 148.0,
         calendar.width() - pad * 2.0,
-        &libluna_i18n::tr("Show holidays"),
+        &app.tr("Show holidays"),
         app.prefs.show_holidays,
         Action::ShowHolidays,
         theme,
@@ -1328,42 +1301,45 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         calendar.x() + pad,
         calendar.y() + 200.0,
-        &libluna_i18n::tr("Date format"),
+        &app.tr("Date format"),
         theme.colors.dim_text,
     );
     let date_button = (calendar.width() - pad * 2.0).min(190.0);
+    let fields_value = app.prefs.date_format.fields.label(&app.i18n().borrow());
     paint_choice_row(
         app,
         ctx,
         calendar.x() + pad,
         calendar.y() + 218.0,
         calendar.width() - pad * 2.0,
-        &libluna_i18n::tr("Fields"),
-        &app.prefs.date_format.fields.label(),
+        &app.tr("Fields"),
+        &fields_value,
         Action::CycleDateFields,
         date_button,
         theme,
     );
+    let style_value = app.prefs.date_format.style.label(&app.i18n().borrow());
     paint_choice_row(
         app,
         ctx,
         calendar.x() + pad,
         calendar.y() + 254.0,
         calendar.width() - pad * 2.0,
-        &libluna_i18n::tr("Style"),
-        &app.prefs.date_format.style.label(),
+        &app.tr("Style"),
+        &style_value,
         Action::CycleDateStyle,
         date_button,
         theme,
     );
+    let order_value = app.prefs.date_format.order.label(&app.i18n().borrow());
     paint_choice_row(
         app,
         ctx,
         calendar.x() + pad,
         calendar.y() + 290.0,
         calendar.width() - pad * 2.0,
-        &libluna_i18n::tr("Order"),
-        &app.prefs.date_format.order.label(),
+        &app.tr("Order"),
+        &order_value,
         Action::CycleDateOrder,
         date_button,
         theme,
@@ -1374,7 +1350,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         calendar.x() + pad,
         calendar.y() + 326.0,
         calendar.width() - pad * 2.0,
-        &libluna_i18n::tr("Separator"),
+        &app.tr("Separator"),
         app.prefs.date_format.separator.label(),
         Action::CycleDateSeparator,
         date_button,
@@ -1396,7 +1372,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         calendar.x() + pad,
         upcoming_y,
-        &libluna_i18n::tr("Upcoming holidays"),
+        &app.tr("Upcoming holidays"),
         theme.colors.dim_text,
     );
     upcoming_y += 22.0;
@@ -1419,7 +1395,7 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             ctx,
             calendar.x() + pad,
             upcoming_y,
-            &libluna_i18n::tr("Choose a country to see its public holidays."),
+            &app.tr("Choose a country to see its public holidays."),
             theme.colors.dim_text,
         );
     } else {
@@ -1434,8 +1410,13 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
                 upcoming_y,
                 &format!(
                     "{} — {}",
-                    format_date(app.prefs.date_format, holiday.date, false),
-                    libluna_i18n::tr(holiday.name)
+                    format_date(
+                        app.prefs.date_format,
+                        holiday.date,
+                        false,
+                        &app.i18n().borrow(),
+                    ),
+                    app.tr(holiday.name)
                 ),
                 theme.typography.caption.size,
                 weight::NORMAL,
@@ -1453,14 +1434,14 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ctx,
         app,
         import,
-        &libluna_i18n::tr("Import .ics"),
+        &app.tr("Import .ics"),
         ButtonVariant::Default,
     );
     paint_button(
         ctx,
         app,
         export,
-        &libluna_i18n::tr("Export .ics"),
+        &app.tr("Export .ics"),
         ButtonVariant::Flat,
     );
     hit(app, Action::ImportOpen, import);
@@ -1594,26 +1575,42 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     let pad = 22.0;
     let inner_w = card.width() - pad * 2.0;
 
+    let editing = app.form.as_ref().is_some_and(|form| form.editing.is_some());
+    if app.form.is_none() {
+        return;
+    }
+    let heading_text = if editing {
+        app.tr("Edit event")
+    } else {
+        app.tr("Add event")
+    };
+    let date_text = app.form.as_ref().map_or_else(String::new, |form| {
+        format_date(app.prefs.date_format, form.date, true, &app.i18n().borrow())
+    });
+    let title_label = app.tr("Title");
+    let time_label = app.tr("Time (HH:MM, blank for all day)");
+    let duration_label_text = app.tr("Duration");
+    let all_day_label = app.tr("All day");
+    let note_label = app.tr("Note (optional)");
+    let cancel_label = app.tr("Cancel");
+    let save_label = app.tr("Save");
+    let error_text = app
+        .form
+        .as_ref()
+        .and_then(|form| form.error)
+        .map(|error| app.tr(error));
+
     let Some(form) = app.form.as_mut() else {
         return;
     };
     let hits = &mut app.hits;
 
-    heading(
-        ctx,
-        card.x() + pad,
-        card.y() + 28.0,
-        &if form.editing.is_some() {
-            libluna_i18n::tr("Edit event")
-        } else {
-            libluna_i18n::tr("Add event")
-        },
-    );
+    heading(ctx, card.x() + pad, card.y() + 28.0, &heading_text);
     caption(
         ctx,
         card.x() + pad,
         card.y() + 54.0,
-        &format_date(app.prefs.date_format, form.date, true),
+        &date_text,
         theme.colors.dim_text,
     );
 
@@ -1624,25 +1621,13 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     let mut y = card.y() + 78.0;
     let field_h = theme.metrics.entry.height.max(32.0);
 
-    caption(
-        ctx,
-        card.x() + pad,
-        y,
-        &libluna_i18n::tr("Title"),
-        theme.colors.dim_text,
-    );
+    caption(ctx, card.x() + pad, y, &title_label, theme.colors.dim_text);
     let title = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
     form.title.paint(ctx, title);
     push_hit(hits, Action::FormFocus(FormField::Title), title);
     y += 12.0 + field_h + 16.0;
 
-    caption(
-        ctx,
-        card.x() + pad,
-        y,
-        &libluna_i18n::tr("Time (HH:MM, blank for all day)"),
-        theme.colors.dim_text,
-    );
+    caption(ctx, card.x() + pad, y, &time_label, theme.colors.dim_text);
     let time = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
     form.time.paint(ctx, time);
     push_hit(hits, Action::FormFocus(FormField::Time), time);
@@ -1652,7 +1637,7 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         ctx,
         card.x() + pad,
         y,
-        &libluna_i18n::tr("Duration"),
+        &duration_label_text,
         theme.colors.dim_text,
     );
     let dur_y = y + 10.0;
@@ -1673,7 +1658,7 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     push_hit(hits, Action::FormDuration(-1), minus);
     push_hit(hits, Action::FormDuration(1), plus);
     let duration_text = if form.time.is_empty() {
-        libluna_i18n::tr("All day")
+        all_day_label
     } else {
         duration_label(form.duration())
     };
@@ -1687,23 +1672,17 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     );
     y += 10.0 + field_h + 16.0;
 
-    caption(
-        ctx,
-        card.x() + pad,
-        y,
-        &libluna_i18n::tr("Note (optional)"),
-        theme.colors.dim_text,
-    );
+    caption(ctx, card.x() + pad, y, &note_label, theme.colors.dim_text);
     let note = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
     form.note.paint(ctx, note);
     push_hit(hits, Action::FormFocus(FormField::Note), note);
     y += 12.0 + field_h + 10.0;
 
-    if let Some(error) = form.error {
+    if let Some(error) = &error_text {
         ctx.label_left(
             card.x() + pad,
             y,
-            &libluna_i18n::tr(error),
+            error,
             theme.typography.caption.size,
             weight::MEDIUM,
             theme.colors.error,
@@ -1721,14 +1700,14 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     paint_button_state(
         ctx,
         cancel,
-        &libluna_i18n::tr("Cancel"),
+        &cancel_label,
         ButtonVariant::Flat,
         pointer.is_some_and(|point| cancel.contains(point)),
     );
     paint_button_state(
         ctx,
         save,
-        &libluna_i18n::tr("Save"),
+        &save_label,
         ButtonVariant::Suggested,
         pointer.is_some_and(|point| save.contains(point)),
     );
@@ -1748,6 +1727,15 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         return;
     };
     let values = app.picker_values();
+    let labels: Vec<String> = values
+        .iter()
+        .map(|value| match kind {
+            PickerKind::Zone => value.clone(),
+            PickerKind::Country => format!("{} ({})", app.tr(holidays::country_name(value)), value),
+        })
+        .collect();
+    let no_results = app.tr("No results");
+    let cancel_label = app.tr("Cancel");
     let selected = app
         .picker
         .as_ref()
@@ -1756,8 +1744,8 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         .min(values.len().saturating_sub(1));
     let pointer = app.pointer;
     let title = match kind {
-        PickerKind::Zone => libluna_i18n::tr("Add time zone"),
-        PickerKind::Country => libluna_i18n::tr("Choose country"),
+        PickerKind::Zone => app.tr("Add time zone"),
+        PickerKind::Country => app.tr("Choose country"),
     };
     heading(ctx, card.x() + pad, card.y() + 28.0, &title);
 
@@ -1787,7 +1775,7 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
             ctx,
             card.x() + pad,
             list_top + 14.0,
-            &libluna_i18n::tr("No results"),
+            &no_results,
             theme.colors.dim_text,
         );
     }
@@ -1813,18 +1801,10 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
                 theme.colors.shade.scale_alpha(1.6),
             );
         }
-        let label = match kind {
-            PickerKind::Zone => values[index].clone(),
-            PickerKind::Country => format!(
-                "{} ({})",
-                libluna_i18n::tr(holidays::country_name(&values[index])),
-                values[index]
-            ),
-        };
         ctx.label_left(
             row.x() + 10.0,
             row.center().y,
-            &label,
+            &labels[index],
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.text,
@@ -1841,7 +1821,7 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     paint_button_state(
         ctx,
         cancel,
-        &libluna_i18n::tr("Cancel"),
+        &cancel_label,
         ButtonVariant::Flat,
         pointer.is_some_and(|point| cancel.contains(point)),
     );
@@ -1857,24 +1837,28 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     app.modal_rect = Some(card);
     let pad = 22.0;
     let pointer = app.pointer;
+    let heading_text = app.tr("Import .ics");
+    let description = app.tr(
+        "Choose a local iCalendar file. The file is read on this device and is never uploaded.",
+    );
+    let error_text = app
+        .importer
+        .as_ref()
+        .and_then(|importer| importer.error)
+        .map(|error| app.tr(error));
+    let cancel_label = app.tr("Cancel");
+    let import_label = app.tr("Import");
     let Some(importer) = app.importer.as_mut() else {
         return;
     };
     let hits = &mut app.hits;
-    heading(
-        ctx,
-        card.x() + pad,
-        card.y() + 28.0,
-        &libluna_i18n::tr("Import .ics"),
-    );
+    heading(ctx, card.x() + pad, card.y() + 28.0, &heading_text);
     paint_wrapped(
         ctx,
         card.x() + pad,
         card.y() + 58.0,
         card.width() - pad * 2.0,
-        &libluna_i18n::tr(
-            "Choose a local iCalendar file. The file is read on this device and is never uploaded.",
-        ),
+        &description,
         theme.typography.caption.size,
         theme.colors.dim_text,
         16.0,
@@ -1886,11 +1870,11 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         theme.metrics.entry.height.max(32.0),
     );
     importer.path.paint(ctx, entry);
-    if let Some(error) = importer.error {
+    if let Some(error) = &error_text {
         ctx.label_left(
             card.x() + pad,
             entry.bottom() + 16.0,
-            &libluna_i18n::tr(error),
+            error,
             theme.typography.caption.size,
             weight::MEDIUM,
             theme.colors.error,
@@ -1907,14 +1891,14 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     paint_button_state(
         ctx,
         cancel,
-        &libluna_i18n::tr("Cancel"),
+        &cancel_label,
         ButtonVariant::Flat,
         pointer.is_some_and(|point| cancel.contains(point)),
     );
     paint_button_state(
         ctx,
         import,
-        &libluna_i18n::tr("Import"),
+        &import_label,
         ButtonVariant::Suggested,
         pointer.is_some_and(|point| import.contains(point)),
     );
@@ -1929,9 +1913,9 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
-    let layout = chrome(size, theme, text);
+    let layout = chrome(app, size, theme, text);
     let header = HeaderBar::new().controls(ControlsSide::Right);
     let modal_open = app.form.is_some() || app.picker.is_some() || app.importer.is_some();
 
@@ -1985,8 +1969,7 @@ pub fn handle_events(
             Event::Key(key) if key.state == ButtonState::Pressed => {
                 handle_key(app, key);
             }
-            Event::Text(input) => insert_text(app, input),
-            Event::Paste(input) => insert_text(app, input),
+            Event::Paste(input) => insert_text(app, &input),
             Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
             _ => {}
         }
@@ -2255,6 +2238,13 @@ fn apply_action(app: &mut App, action: Action) {
             app.timer.reset();
             app.persist_activity(true);
         }
+        Action::TimerSound => {
+            app.prefs.timer_sound = !app.prefs.timer_sound;
+            app.prefs.save();
+            if app.prefs.timer_sound {
+                libluna_core::sound::play_timer_alarm();
+            }
+        }
         Action::WatchToggle => {
             app.stopwatch.start_pause();
             app.persist_activity(true);
@@ -2299,26 +2289,38 @@ fn apply_action(app: &mut App, action: Action) {
             app.import_ics();
         }
         Action::ImportCancel => app.importer = None,
+        Action::SubOpen => app.open_sub_form(),
+        Action::SubCancel => app.sub_form = None,
+        Action::SubSave => {
+            app.save_sub_form();
+        }
+        Action::SubFocus(field) => {
+            if let Some(form) = app.sub_form.as_mut() {
+                form.set_focus(field);
+            }
+        }
+        Action::SubDelete(id) => app.remove_subscription(id),
+        Action::SubRefresh(id) => app.refresh_subscription(id),
         Action::AutoTheme => {
             app.prefs.auto_theme = !app.prefs.auto_theme;
             app.prefs.save();
             if app.prefs.auto_theme {
                 let dark = app.apply_theme_now();
                 app.show_toast(if dark {
-                    libluna_i18n::tr("Automatic dark theme")
+                    app.tr("Automatic dark theme")
                 } else {
-                    libluna_i18n::tr("Automatic light theme")
+                    app.tr("Automatic light theme")
                 });
             } else {
-                app.show_toast(libluna_i18n::tr("Automatic theme off"));
+                app.show_toast(app.tr("Automatic theme off"));
             }
         }
         Action::ApplyTheme => {
             let dark = app.apply_theme_now();
             app.show_toast(if dark {
-                libluna_i18n::tr("Dark theme")
+                app.tr("Dark theme")
             } else {
-                libluna_i18n::tr("Light theme")
+                app.tr("Light theme")
             });
         }
         Action::ShowHolidays => {
@@ -2349,6 +2351,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.prefs.date_format.separator = app.prefs.date_format.separator.next();
             app.prefs.save();
         }
+        Action::OpenDateChoice(choice) => app.open_date_choice(choice),
         Action::DarkHour(delta) => {
             app.prefs.dark_hour = (app.prefs.dark_hour as i64 + delta).rem_euclid(24) as u32;
             app.prefs.save();
@@ -2374,6 +2377,7 @@ mod tests {
     use super::*;
     use crate::prefs::Prefs;
     use crate::store::EventStore;
+    use libluna_render::TextEngine;
 
     fn app() -> App {
         let mut store = EventStore::from_text("", None);
@@ -2403,7 +2407,7 @@ mod tests {
         let size = Size::new(1120.0, 760.0);
         let mut scene = Scene::new();
         paint(&mut app, &mut scene, size, &theme, &text);
-        let layout = chrome(size, &theme, &text);
+        let layout = chrome(&app, size, &theme, &text);
         let segments = ViewSwitcher::new(["a", "b", "c", "d", "e"]).segments(layout.tabs);
         let click = Event::PointerButton(libluna_core::PointerEvent {
             position: segments[3].center(),

@@ -3,14 +3,15 @@
 //! Uruchom: `cargo run --bin preview`
 //! → `docs/images/clock-{clock,timer,stopwatch,calendar,settings}.png`.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::{Size, Theme};
-use libluna_i18n::{set_locale, Locale};
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
-use luna_clock::app::{App, Tab, TimerState};
+use luna_clock::app::{App, DateChoice, Tab, TimerState};
 use luna_clock::prefs::Prefs;
 use luna_clock::store::EventStore;
 use luna_clock::time::{local_at, CivilDate};
@@ -20,7 +21,7 @@ const W: u32 = 1120;
 const H: u32 = 760;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    set_locale(Locale::new("pl"));
+    let i18n = Rc::new(RefCell::new(luna_clock::i18n::new("pl")));
 
     let mut store = EventStore::from_text("", None);
     store.set_path(None);
@@ -36,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
 
     let date = CivilDate::from_ymd(2026, 10, 31);
-    let mut app = App::new(prefs, store, Some(date), None);
+    let mut app = App::with_i18n(prefs, store, Some(date), None, i18n);
     let unix = date.unix_days() * 86_400 + 19 * 3_600 + 24 * 60 + 8;
     app.now = local_at(unix, Some("Europe/Warsaw"));
     app.selected_date = date;
@@ -89,6 +90,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui::paint(&mut app, &mut scene, size, &theme, &text);
         save(&scene, W, H, &theme, name)?;
     }
+
+    // Otwarte menu główne (☰) w pasku tytułu.
+    app.set_tab(Tab::Clock);
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    app.open_menu(ui::menu_anchor(&app, size, &theme, &text));
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-menu.png")?;
+
+    // Otwarte menu rozwijane wyboru formatu daty w Ustawieniach.
+    app.set_tab(Tab::Settings);
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    app.open_date_choice(DateChoice::Fields);
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-settings-menu.png")?;
 
     Ok(())
 }

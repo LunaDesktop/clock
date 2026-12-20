@@ -186,41 +186,43 @@ pub fn weekday_short_key(weekday: u32) -> &'static str {
     }
 }
 
-pub use libluna_i18n::date_format::{
+pub use luna_region::date_format::{
     month_name_key, weekday_name_key, DateFields, DateFormat, DateOrder, DateSeparator, DateStyle,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libluna_i18n::LunaI18n;
 
     #[test]
     fn date_formats_follow_preferences() {
         let date = CivilDate::from_ymd(2026, 10, 31);
         let mut format = DateFormat::default();
-        assert_eq!(format.date(date), "31.10.2026");
+        let i18n = crate::i18n::from_env();
+        assert_eq!(format.date(date, &i18n), "31.10.2026");
 
         format.fields = DateFields::DayMonth;
-        assert_eq!(format.date(date), "31.10");
+        assert_eq!(format.date(date, &i18n), "31.10");
 
         format.style = DateStyle::Words;
-        let october = libluna_i18n::tr(month_name_key(10));
-        assert_eq!(format.date(date), format!("31 {october}"));
+        let october = i18n.tr(month_name_key(10));
+        assert_eq!(format.date(date, &i18n), format!("31 {october}"));
 
         format.fields = DateFields::DayMonthYear;
         format.order = DateOrder::MonthFirst;
-        assert_eq!(format.date(date), format!("{october} 31, 2026"));
+        assert_eq!(format.date(date, &i18n), format!("{october} 31, 2026"));
 
         format.style = DateStyle::Numeric;
         format.separator = DateSeparator::Slash;
-        assert_eq!(format.date(date), "10/31/2026");
+        assert_eq!(format.date(date, &i18n), "10/31/2026");
         format.order = DateOrder::DayFirst;
-        assert_eq!(format.date(date), "31/10/2026");
+        assert_eq!(format.date(date, &i18n), "31/10/2026");
         format.separator = DateSeparator::Dash;
-        assert_eq!(format.date(date), "31-10-2026");
+        assert_eq!(format.date(date, &i18n), "31-10-2026");
 
         // Dzień tygodnia jest dodawany tylko w wariancie `full`.
-        assert!(format.full(date).starts_with(&libluna_i18n::tr("Saturday")));
+        assert!(format.full(date, &i18n).starts_with(i18n.tr("Saturday")));
     }
 
     #[test]
