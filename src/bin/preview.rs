@@ -1,7 +1,7 @@
 //! Headless-podglądy `luna-clock` do dokumentacji (bez kompozytora).
 //!
 //! Uruchom: `cargo run --bin preview`
-//! → `docs/images/clock-{clock,timer,stopwatch,calendar,settings}.png`.
+//! → `docs/images/clock-{clock,timer,stopwatch,calendar,settings,menu,settings-menu,event,picker,about,shortcuts}.png`.
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use libluna_core::{Size, Theme};
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
-use luna_clock::app::{App, DateChoice, Tab, TimerState};
+use luna_clock::app::{App, DateChoice, PickerKind, Tab, TimerState};
 use luna_clock::prefs::Prefs;
 use luna_clock::store::EventStore;
 use luna_clock::time::{local_at, CivilDate};
@@ -108,6 +108,38 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::new();
     ui::paint(&mut app, &mut scene, size, &theme, &text);
     save(&scene, W, H, &theme, "clock-settings-menu.png")?;
+
+    // Modal dodawania wydarzenia.
+    app.set_tab(Tab::Calendar);
+    app.open_new_event();
+    if let Some(form) = app.form.as_mut() {
+        form.title.set_text("Kolacja z Anią");
+        form.time.set_text("19:30");
+        form.note.set_text("Bistro na rogu");
+    }
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-event.png")?;
+    app.form = None;
+
+    // Modal wyboru strefy czasowej.
+    app.set_tab(Tab::Clock);
+    app.open_picker(PickerKind::Zone);
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-picker.png")?;
+    app.picker = None;
+
+    // Okna informacyjne.
+    app.about_open = true;
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-about.png")?;
+    app.about_open = false;
+    app.shortcuts_open = true;
+    let mut scene = Scene::new();
+    ui::paint(&mut app, &mut scene, size, &theme, &text);
+    save(&scene, W, H, &theme, "clock-shortcuts.png")?;
 
     Ok(())
 }

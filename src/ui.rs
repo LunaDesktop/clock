@@ -10,12 +10,15 @@ use libluna_core::{
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    clipboard_command, Button, ButtonVariant, ControlsSide, Entry, HeaderBar, PaintCtx, Switch,
-    TextClipboardCommand, TitleAlign, ViewSwitcher, WindowControl,
+    centered_modal, clipboard_command, hover_fill, paint_close_button, paint_inner_surface,
+    paint_modal_card, Button, ButtonVariant, ControlsSide, Entry, HeaderBar, IconButton, IconName,
+    IconTile, MenuButton, PaintCtx, SectionHeading, Switch, TextClipboardCommand, Toolbar,
+    ToolbarState, ViewSwitcher, WindowControl,
 };
 
 use crate::app::{
-    format_stopwatch, format_timer, Action, App, FormField, PickerKind, Tab, TimerUnit,
+    format_stopwatch, format_timer, Action, App, DateChoice, FormField, MenuState, PickerKind, Tab,
+    TimerUnit,
 };
 use crate::holidays;
 use crate::prefs::zone_city;
@@ -35,31 +38,45 @@ const KEY_RIGHT: u32 = 0xff53;
 const KEY_DOWN: u32 = 0xff54;
 const KEY_END: u32 = 0xff57;
 const KEY_SPACE: u32 = 0x20;
+const KEY_F1: u32 = 0xffbe;
 
 /// Wspólny układ okna: pasek tytułu z zakładkami i treść pod nim.
 #[derive(Debug, Clone, Copy)]
 struct Chrome {
     header: Rect,
+    /// Obszar paska tytułu oddany paskowi narzędzi (bez kontrolek okna).
+    toolbar: Rect,
+    menu: Rect,
     tabs: Rect,
     content: Rect,
 }
 
-fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome {
-    let title = app.tr("Time");
-    let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
-    let header_bar = HeaderBar::new()
-        .title(title.clone())
-        .title_align(TitleAlign::Start)
-        .controls(ControlsSide::Right);
-    let available = header_bar.controls_layout(header, theme).content;
+fn clock_toolbar(app: &App) -> Toolbar {
+    Toolbar::new().icon(IconName::Clock).title(app.tr("Time"))
+}
 
-    // Zostawiamy tytułowi miejsce po lewej, a przełącznik stron wyrównujemy
+fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome {
+    let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
+    let available = HeaderBar::new()
+        .controls(ControlsSide::Right)
+        .controls_layout(header, theme)
+        .content;
+    let toolbar = clock_toolbar(app);
+    let tb = toolbar.layout(available, theme, text);
+    let menu_h = MenuButton::burger()
+        .width(text, theme)
+        .clamp(26.0, (header.height() - 8.0).max(26.0));
+    let menu = Rect::from_xywh(
+        available.right() - menu_h,
+        header.center().y - menu_h / 2.0,
+        menu_h,
+        menu_h,
+    );
+
+    // Zostawiamy pigułce tytułu miejsce po lewej, a przełącznik stron wyrównujemy
     // w pozostałej części paska (jak AdwViewSwitcher w headerbarze).
-    let title_width = text
-        .measure(&title, theme.typography.body.size, weight::BOLD)
-        .width;
-    let title_end = available.x() + title_width + 20.0;
-    let free = (available.right() - title_end).max(0.0);
+    let title_end = tb.pill.right() + 12.0;
+    let free = (menu.x() - 8.0 - title_end).max(0.0);
     let tabs_w = free.min(560.0);
     let tabs = Rect::from_xywh(
         title_end + (free - tabs_w) / 2.0,
@@ -77,6 +94,8 @@ fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome
     );
     Chrome {
         header,
+        toolbar: available,
+        menu,
         tabs,
         content,
     }
@@ -84,22 +103,12 @@ fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome
 
 /// Prostokąt przycisku menu w pasku tytułu (dla podglądów headless).
 pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
-    let header = chrome(app, size, theme, text).header;
-    let side = (theme.metrics.headerbar.height - 8.0).clamp(26.0, 34.0);
-    Rect::from_xywh(
-        header.right() - side - 8.0,
-        header.center().y - side / 2.0,
-        side,
-        side,
-    )
+    chrome(app, size, theme, text).menu
 }
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
     let theme = *ctx.theme;
-    ctx.scene
-        .fill_rounded_rect(rect, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, theme.radius.large, 1.0, theme.colors.border);
+    libluna_widgets::paint_glass_card(ctx, rect, theme.radius.large);
 }
 
 fn push_hit(hits: &mut Vec<(Action, Rect)>, action: Action, rect: Rect) {
@@ -134,6 +143,20 @@ fn paint_small_button(ctx: &mut PaintCtx, app: &App, rect: Rect, label: &str) {
     paint_button(ctx, app, rect, label, ButtonVariant::Flat);
 }
 
+fn paint_icon_button_state(ctx: &mut PaintCtx, rect: Rect, icon: IconName, hovered: bool) {
+    let mut button = IconButton::new(icon);
+    button.set_hovered(hovered);
+    button.paint(ctx, rect);
+}
+
+fn paint_icon_button(ctx: &mut PaintCtx, app: &App, rect: Rect, icon: IconName) {
+    paint_icon_button_state(ctx, rect, icon, is_hovered(app, rect));
+}
+
+fn paint_section(ctx: &mut PaintCtx, rect: Rect, title: &str) {
+    SectionHeading::new(title).paint(ctx, rect);
+}
+
 fn paint_small_button_state(ctx: &mut PaintCtx, rect: Rect, label: &str, hovered: bool) {
     paint_button_state(ctx, rect, label, ButtonVariant::Flat, hovered);
 }
@@ -142,18 +165,6 @@ fn paint_switch(ctx: &mut PaintCtx, app: &App, rect: Rect, on: bool) {
     let mut switch = Switch::new(on);
     switch.set_hovered(is_hovered(app, rect));
     switch.paint(ctx, rect);
-}
-
-fn heading(ctx: &mut PaintCtx, x: f64, cy: f64, text: &str) {
-    let theme = ctx.theme;
-    ctx.label_left(
-        x,
-        cy,
-        text,
-        theme.typography.heading.size,
-        weight::BOLD,
-        theme.colors.text,
-    );
 }
 
 fn caption(ctx: &mut PaintCtx, x: f64, cy: f64, text: &str, color: Color) {
@@ -166,6 +177,25 @@ fn caption(ctx: &mut PaintCtx, x: f64, cy: f64, text: &str, color: Color) {
         weight::NORMAL,
         color,
     );
+}
+
+fn ellipsize(ctx: &PaintCtx, text: &str, width: f64, size: f64, font_weight: u16) -> String {
+    if width <= 0.0 {
+        return String::new();
+    }
+    if ctx.measure(text, size, font_weight) <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{out}{ch}…");
+        if ctx.measure(&candidate, size, font_weight) > width {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
 }
 
 fn wrap_lines(ctx: &PaintCtx, text: &str, width: f64, size: f64) -> Vec<String> {
@@ -254,14 +284,29 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     ctx.scene
         .fill_rect(Rect::from_size(size), theme.colors.window_bg);
 
-    HeaderBar::new()
-        .title(app.tr("Time"))
-        .title_align(TitleAlign::Start)
-        .controls(ControlsSide::Right)
-        .paint(&mut ctx, layout.header, app.controls_hover);
+    HeaderBar::new().controls(ControlsSide::Right).paint(
+        &mut ctx,
+        layout.header,
+        app.controls_hover,
+    );
+    let toolbar = clock_toolbar(app);
+    toolbar.paint(&mut ctx, layout.toolbar, ToolbarState::pointer(app.pointer));
+    paint_menu_button(app, &mut ctx, layout.menu);
 
     paint_tabs(app, &mut ctx, layout.tabs);
     paint_page(app, &mut ctx, layout.content);
+
+    if let Some(state) = &mut app.menu {
+        state.anchor = layout.menu;
+    }
+    if let Some(state) = &app.menu {
+        let panel = menu_panel(state, size, theme, text);
+        state.menu.paint(&mut ctx, panel);
+    }
+    if let Some(state) = &app.date_menu {
+        let panel = date_menu_panel(state, size, theme, text);
+        state.menu.paint(&mut ctx, panel);
+    }
 
     if app.form.is_some() {
         app.hits.clear();
@@ -272,9 +317,41 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     } else if app.importer.is_some() {
         app.hits.clear();
         paint_importer(app, &mut ctx, size);
+    } else if app.about_open {
+        app.hits.clear();
+        paint_about(app, &mut ctx, size);
+    } else if app.shortcuts_open {
+        app.hits.clear();
+        paint_shortcuts(app, &mut ctx, size);
     }
 
     app.toast.paint(&mut ctx, size);
+}
+
+fn paint_menu_button(app: &App, ctx: &mut PaintCtx, rect: Rect) {
+    let mut button = MenuButton::burger();
+    button.set_open(app.menu.is_some());
+    button.set_hovered(is_hovered(app, rect));
+    button.paint(ctx, rect);
+}
+
+fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    let width = state.menu.width(text, theme);
+    state
+        .menu
+        .place(state.anchor, width, Rect::from_size(size), theme)
+}
+
+fn date_menu_panel(
+    state: &crate::app::DateMenuState,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> Rect {
+    let width = state.menu.width(text, theme);
+    state
+        .menu
+        .place(state.anchor, width, Rect::from_size(size), theme)
 }
 
 fn paint_tabs(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
@@ -333,12 +410,15 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     paint_card(ctx, world);
 
     let theme = *ctx.theme;
-    caption(
-        ctx,
-        local.x() + 24.0,
-        local.y() + 30.0,
+    let tile = Rect::from_xywh(local.x() + 20.0, local.y() + 18.0, 32.0, 32.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    ctx.label_left(
+        tile.right() + 12.0,
+        tile.center().y,
         &app.tr("Local time"),
-        theme.colors.dim_text,
+        theme.typography.body.size,
+        weight::MEDIUM,
+        theme.colors.text,
     );
 
     let time = app
@@ -375,9 +455,18 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     } else {
         format!("{} · {}", app.now.abbr, app.now.offset_label())
     };
+    let zone_w = (ctx.measure(&zone, theme.typography.caption.size, weight::MEDIUM) + 28.0)
+        .min((local.width() - 32.0).max(60.0));
+    let zone_pill = Rect::from_xywh(
+        local.center().x - zone_w / 2.0,
+        local.bottom() - 92.0,
+        zone_w,
+        28.0,
+    );
+    paint_inner_surface(ctx, zone_pill, theme.radius.medium);
     ctx.label_center(
-        local.center().x,
-        local.bottom() - 56.0,
+        zone_pill.center().x,
+        zone_pill.center().y,
         &zone,
         theme.typography.caption.size,
         weight::MEDIUM,
@@ -406,10 +495,25 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         },
         None => app.tr("No events today").to_owned(),
     };
+    let next_w = (ctx.measure(&next_text, theme.typography.caption.size, weight::NORMAL) + 32.0)
+        .min((local.width() - 32.0).max(80.0));
+    let next_pill = Rect::from_xywh(
+        local.center().x - next_w / 2.0,
+        local.bottom() - 54.0,
+        next_w,
+        36.0,
+    );
+    paint_inner_surface(ctx, next_pill, theme.radius.medium);
     ctx.label_center(
-        local.center().x,
-        local.bottom() - 28.0,
-        &next_text,
+        next_pill.center().x,
+        next_pill.center().y,
+        &ellipsize(
+            ctx,
+            &next_text,
+            next_w - 20.0,
+            theme.typography.caption.size,
+            weight::NORMAL,
+        ),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -420,24 +524,27 @@ fn paint_clock(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
 
 fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
     let theme = *ctx.theme;
-    heading(
+    let pad = 20.0;
+    let row_h = 58.0;
+    let add_h = 36.0;
+    paint_section(
         ctx,
-        card.x() + 20.0,
-        card.y() + 30.0,
+        Rect::from_xywh(
+            card.x() + pad,
+            card.y() + 14.0,
+            card.width() - pad * 2.0,
+            36.0,
+        ),
         &app.tr("World clocks"),
     );
-
-    let pad = 20.0;
-    let row_h = 54.0;
-    let add_h = 34.0;
-    let list_top = card.y() + 62.0;
+    let list_top = card.y() + 60.0;
     let list_bottom = card.bottom() - pad - add_h - 10.0;
     let max_rows = (((list_bottom - list_top) / row_h).floor() as usize).max(0);
 
     if app.zone_times.is_empty() {
         caption(
             ctx,
-            card.x() + pad,
+            card.x() + pad + 4.0,
             list_top + 14.0,
             &app.tr("Add a time zone to see it here."),
             theme.colors.dim_text,
@@ -452,38 +559,38 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
             card.width() - pad * 2.0,
             row_h - 6.0,
         );
+        paint_inner_surface(ctx, row, theme.radius.medium);
         if is_hovered(app, row) {
-            ctx.scene.fill_rounded_rect(
-                row,
-                theme.radius.medium,
-                theme.colors.shade.scale_alpha(0.7),
-            );
+            ctx.scene
+                .fill_rounded_rect(row, theme.radius.medium, hover_fill(&theme));
         }
         ctx.label_left(
-            row.x() + 4.0,
+            row.x() + 12.0,
             row.y() + row.height() * 0.34,
             &zone_city(zone),
             theme.typography.body.size,
             weight::MEDIUM,
             theme.colors.text,
         );
-        caption(
-            ctx,
-            row.x() + 4.0,
+        ctx.label_left_fit(
+            row.x() + 12.0,
             row.y() + row.height() * 0.72,
             &format!("{} · {}", zone, time.offset_label()),
+            theme.typography.caption.size,
+            weight::NORMAL,
             theme.colors.dim_text,
+            (row.width() - 130.0).max(0.0),
         );
         ctx.label_right(
-            row.right() - 38.0,
+            row.right() - 46.0,
             row.center().y,
             &time.format_clock(app.prefs.use_24h, false),
             theme.typography.heading.size,
             weight::MEDIUM,
             theme.colors.text,
         );
-        let remove = Rect::from_xywh(row.right() - 28.0, row.center().y - 13.0, 26.0, 26.0);
-        paint_small_button(ctx, app, remove, "×");
+        let remove = Rect::from_xywh(row.right() - 38.0, row.center().y - 13.0, 26.0, 26.0);
+        paint_icon_button(ctx, app, remove, IconName::Close);
         hit(app, Action::RemoveZone(index), remove);
     }
 
@@ -512,7 +619,7 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
         app,
         add,
         &app.tr("Add time zone"),
-        ButtonVariant::Default,
+        ButtonVariant::Suggested,
     );
     hit(app, Action::AddZone, add);
 }
@@ -521,15 +628,29 @@ fn paint_world_clocks(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
 
 fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let theme = *ctx.theme;
+    let card_w = area.width().min(640.0);
+    let card_h = area.height().min(520.0);
     let card = Rect::from_xywh(
-        area.center().x - area.width().min(640.0) / 2.0,
-        area.y() + (area.height() - area.height().min(540.0)).max(0.0) / 2.0,
-        area.width().min(640.0),
-        area.height().min(500.0),
+        area.center().x - card_w / 2.0,
+        area.y() + (area.height() - card_h).max(0.0) / 2.0,
+        card_w,
+        card_h,
     );
     paint_card(ctx, card);
-    heading(ctx, card.x() + 24.0, card.y() + 28.0, &app.tr("Timer"));
 
+    let tile = Rect::from_xywh(card.x() + 24.0, card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    ctx.label_left(
+        tile.right() + 12.0,
+        tile.center().y,
+        &app.tr("Timer"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    let display = Rect::from_xywh(card.x() + 24.0, card.y() + 68.0, card.width() - 48.0, 160.0);
+    paint_inner_surface(ctx, display, theme.radius.medium);
     let remaining = app.timer.remaining();
     let time = format_timer(remaining);
     let big = if app.timer.finished {
@@ -538,16 +659,16 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         theme.colors.text
     };
     ctx.label_center(
-        card.center().x,
-        card.y() + 116.0,
+        display.center().x,
+        display.y() + 64.0,
         &time,
-        72.0,
+        68.0,
         weight::BOLD,
         big,
     );
     ctx.label_center(
-        card.center().x,
-        card.y() + 164.0,
+        display.center().x,
+        display.y() + 104.0,
         &status_label(app),
         theme.typography.body.size,
         weight::MEDIUM,
@@ -555,8 +676,14 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     );
 
     // Pasek postępu.
-    let bar = Rect::from_xywh(card.x() + 40.0, card.y() + 192.0, card.width() - 80.0, 8.0);
-    ctx.scene.fill_rounded_rect(bar, 4.0, theme.colors.shade);
+    let bar = Rect::from_xywh(
+        display.x() + 24.0,
+        display.bottom() - 26.0,
+        display.width() - 48.0,
+        8.0,
+    );
+    ctx.scene
+        .fill_rounded_rect(bar, 4.0, theme.colors.dim_text.with_alpha(0.22));
     let progress = app.timer.progress().clamp(0.0, 1.0);
     if progress > 0.0 {
         ctx.scene.fill_rounded_rect(
@@ -568,8 +695,8 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
 
     caption(
         ctx,
-        card.x() + 24.0,
-        card.y() + 226.0,
+        card.x() + 26.0,
+        display.bottom() + 18.0,
         &app.tr("Quick presets (minutes)"),
         theme.colors.dim_text,
     );
@@ -577,10 +704,11 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let gap = 6.0;
     let preset_w =
         (card.width() - 48.0 - gap * (presets.len() as f64 - 1.0)) / presets.len() as f64;
+    let presets_top = display.bottom() + 30.0;
     for (index, minutes) in presets.iter().enumerate() {
         let rect = Rect::from_xywh(
             card.x() + 24.0 + index as f64 * (preset_w + gap),
-            card.y() + 242.0,
+            presets_top,
             preset_w,
             30.0,
         );
@@ -598,6 +726,13 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         hit(app, Action::TimerPreset(*minutes), rect);
     }
 
+    let units_surface = Rect::from_xywh(
+        card.x() + 24.0,
+        presets_top + 30.0 + 14.0,
+        card.width() - 48.0,
+        80.0,
+    );
+    paint_inner_surface(ctx, units_surface, theme.radius.medium);
     let units = [
         (TimerUnit::Hours, "Hours", remaining.as_secs() / 3600),
         (
@@ -607,19 +742,34 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         ),
         (TimerUnit::Seconds, "Seconds", remaining.as_secs() % 60),
     ];
-    let group_w = (card.width() - 48.0 - 24.0) / 3.0;
+    let group_w = units_surface.width() / 3.0;
     for (index, (unit, label, value)) in units.iter().enumerate() {
-        let gx = card.x() + 24.0 + index as f64 * (group_w + 12.0);
-        let gy = card.y() + 300.0;
-        let minus = Rect::from_xywh(gx, gy, 32.0, 32.0);
-        let plus = Rect::from_xywh(gx + group_w - 32.0, gy, 32.0, 32.0);
+        let gx = units_surface.x() + index as f64 * group_w;
+        if index > 0 {
+            ctx.scene.fill_rect(
+                Rect::from_xywh(
+                    gx,
+                    units_surface.y() + 12.0,
+                    1.0,
+                    units_surface.height() - 24.0,
+                ),
+                theme.colors.border.scale_alpha(0.6),
+            );
+        }
+        let minus = Rect::from_xywh(gx + 12.0, units_surface.y() + 10.0, 30.0, 30.0);
+        let plus = Rect::from_xywh(
+            gx + group_w - 12.0 - 30.0,
+            units_surface.y() + 10.0,
+            30.0,
+            30.0,
+        );
         paint_small_button(ctx, app, minus, "−");
         paint_small_button(ctx, app, plus, "+");
         hit(app, Action::TimerUnit(*unit, -1), minus);
         hit(app, Action::TimerUnit(*unit, 1), plus);
         ctx.label_center(
             gx + group_w / 2.0,
-            gy + 16.0,
+            units_surface.y() + 25.0,
             &format!("{value:02}"),
             26.0,
             weight::BOLD,
@@ -627,7 +777,7 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         );
         ctx.label_center(
             gx + group_w / 2.0,
-            gy + 48.0,
+            units_surface.y() + 58.0,
             &app.tr(label),
             theme.typography.caption.size,
             weight::NORMAL,
@@ -635,28 +785,31 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         );
     }
 
+    let button_h = 40.0;
+    let start_y = card.bottom() - 24.0 - button_h;
+    let sound_row = Rect::from_xywh(
+        card.x() + 24.0,
+        start_y - 12.0 - 44.0,
+        card.width() - 48.0,
+        44.0,
+    );
+    paint_inner_surface(ctx, sound_row, theme.radius.medium);
     paint_switch_row(
         app,
         ctx,
-        card.x() + 24.0,
-        card.y() + 370.0,
-        card.width() - 48.0,
+        sound_row.x() + 12.0,
+        sound_row.center().y - theme.metrics.switch.height / 2.0,
+        sound_row.width() - 24.0,
         &app.tr("Timer sound"),
         app.prefs.timer_sound,
         Action::TimerSound,
         theme,
     );
 
-    let button_h = 40.0;
     let start_w = 160.0;
     let reset_w = 110.0;
     let total = start_w + 10.0 + reset_w;
-    let start = Rect::from_xywh(
-        card.center().x - total / 2.0,
-        card.bottom() - 24.0 - button_h,
-        start_w,
-        button_h,
-    );
+    let start = Rect::from_xywh(card.center().x - total / 2.0, start_y, start_w, button_h);
     let reset = Rect::from_xywh(start.right() + 10.0, start.y(), reset_w, button_h);
     let start_label = if app.timer.running {
         app.tr("Pause")
@@ -675,22 +828,35 @@ fn paint_timer(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
 
 fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let theme = *ctx.theme;
+    let card_w = area.width().min(640.0);
+    let card_h = area.height().min(480.0);
     let card = Rect::from_xywh(
-        area.center().x - area.width().min(640.0) / 2.0,
-        area.y() + (area.height() - area.height().min(560.0)).max(0.0) / 2.0,
-        area.width().min(640.0),
-        area.height().min(430.0),
+        area.center().x - card_w / 2.0,
+        area.y() + (area.height() - card_h).max(0.0) / 2.0,
+        card_w,
+        card_h,
     );
     paint_card(ctx, card);
-    heading(ctx, card.x() + 24.0, card.y() + 28.0, &app.tr("Stopwatch"));
+    let tile = Rect::from_xywh(card.x() + 24.0, card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    ctx.label_left(
+        tile.right() + 12.0,
+        tile.center().y,
+        &app.tr("Stopwatch"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
 
+    let display = Rect::from_xywh(card.x() + 24.0, card.y() + 68.0, card.width() - 48.0, 140.0);
+    paint_inner_surface(ctx, display, theme.radius.medium);
     let elapsed = app.stopwatch.elapsed();
     let time = format_stopwatch(elapsed);
     ctx.label_center(
-        card.center().x,
-        card.y() + 118.0,
+        display.center().x,
+        display.y() + 58.0,
         &time,
-        66.0,
+        62.0,
         weight::BOLD,
         theme.colors.text,
     );
@@ -702,8 +868,8 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         app.tr("Paused")
     };
     ctx.label_center(
-        card.center().x,
-        card.y() + 164.0,
+        display.center().x,
+        display.y() + 104.0,
         &watch_status,
         theme.typography.body.size,
         weight::MEDIUM,
@@ -713,7 +879,7 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let gap = 10.0;
     let button_h = 38.0;
     let button_w = (card.width() - 48.0 - gap * 2.0) / 3.0;
-    let y = card.y() + 200.0;
+    let y = display.bottom() + 20.0;
     let start = Rect::from_xywh(card.x() + 24.0, y, button_w, button_h);
     let lap = Rect::from_xywh(start.right() + gap, y, button_w, button_h);
     let reset = Rect::from_xywh(lap.right() + gap, y, button_w, button_h);
@@ -729,15 +895,26 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     hit(app, Action::WatchLap, lap);
     hit(app, Action::WatchReset, reset);
 
-    let list_top = y + button_h + 20.0;
-    let row_h = 34.0;
-    let max_rows = (((card.bottom() - 20.0 - list_top) / row_h).floor() as usize).max(0);
+    let list_surface = Rect::from_xywh(
+        card.x() + 24.0,
+        y + button_h + 16.0,
+        card.width() - 48.0,
+        ((card.bottom() - 20.0) - (y + button_h + 16.0)).max(0.0),
+    );
+    if list_surface.height() <= 8.0 {
+        return;
+    }
+    paint_inner_surface(ctx, list_surface, theme.radius.medium);
+    let list_top = list_surface.y() + 8.0;
+    let row_h = 32.0;
+    let max_rows = ((list_surface.height() - 16.0) / row_h).floor() as usize;
     if app.stopwatch.laps.is_empty() {
-        caption(
-            ctx,
-            card.x() + 24.0,
-            list_top + 12.0,
+        ctx.label_center(
+            list_surface.center().x,
+            list_surface.center().y,
             &app.tr("Press Lap to record a split."),
+            theme.typography.caption.size,
+            weight::NORMAL,
             theme.colors.dim_text,
         );
         return;
@@ -745,20 +922,24 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let total_laps = app.stopwatch.laps.len();
     for (index, lap) in app.stopwatch.laps.iter().rev().take(max_rows).enumerate() {
         let row = Rect::from_xywh(
-            card.x() + 24.0,
+            list_surface.x() + 6.0,
             list_top + index as f64 * row_h,
-            card.width() - 48.0,
-            row_h - 4.0,
+            list_surface.width() - 12.0,
+            row_h - 2.0,
         );
-        if index % 2 == 0 {
+        if index % 2 == 0 || is_hovered(app, row) {
             ctx.scene.fill_rounded_rect(
                 row,
                 theme.radius.small,
-                theme.colors.shade.scale_alpha(0.6),
+                if is_hovered(app, row) {
+                    hover_fill(&theme)
+                } else {
+                    theme.colors.shade.scale_alpha(0.55)
+                },
             );
         }
         ctx.label_left(
-            row.x() + 8.0,
+            row.x() + 10.0,
             row.center().y,
             &format!("{} {}", app.tr("Lap"), total_laps - index),
             theme.typography.caption.size,
@@ -766,7 +947,7 @@ fn paint_stopwatch(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             theme.colors.dim_text,
         );
         ctx.label_right(
-            row.right() - 8.0,
+            row.right() - 10.0,
             row.center().y,
             &format!(
                 "{}   +{}",
@@ -813,34 +994,46 @@ fn paint_calendar(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     paint_card(ctx, details);
     let theme = *ctx.theme;
 
-    // Nagłówek miesiąca: ‹ Miesiąc Rok [Dziś] ›
-    let header_y = month_card.y() + 20.0;
-    let nav = 34.0;
-    let prev = Rect::from_xywh(month_card.x() + 16.0, header_y, nav, nav);
+    // Nagłówek miesiąca: ikona + ‹ Miesiąc Rok [Dziś] ›
+    let header_y = month_card.y() + 18.0;
+    let nav = 32.0;
+    let tile = Rect::from_xywh(month_card.x() + 16.0, header_y, 32.0, 32.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    let prev = Rect::from_xywh(tile.right() + 10.0, header_y, nav, nav);
     let next = Rect::from_xywh(month_card.right() - 16.0 - nav, header_y, nav, nav);
-    let today_w = 66.0;
+    let today_w = 70.0;
     let today = Rect::from_xywh(next.x() - 8.0 - today_w, header_y, today_w, nav);
-    paint_small_button(ctx, app, prev, "‹");
-    paint_small_button(ctx, app, next, "›");
+    paint_icon_button(ctx, app, prev, IconName::ChevronLeft);
+    paint_icon_button(ctx, app, next, IconName::ChevronRight);
     paint_button(ctx, app, today, &app.tr("Today"), ButtonVariant::Flat);
     hit(app, Action::MonthPrev, prev);
     hit(app, Action::MonthNext, next);
     hit(app, Action::Today, today);
 
-    ctx.label_left(
-        prev.right() + 14.0,
+    let month = format_month(app, app.calendar.year(), app.calendar.month());
+    ctx.label_left_fit(
+        prev.right() + 10.0,
         header_y + nav / 2.0,
-        &format_month(app, app.calendar.year(), app.calendar.month()),
+        &month,
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        (today.x() - prev.right() - 22.0).max(0.0),
     );
 
-    let cal_rect = Rect::from_xywh(
+    let cal_surface = Rect::from_xywh(
         month_card.x() + 16.0,
         header_y + nav + 12.0,
         month_card.width() - 32.0,
         month_card.height() - (header_y - month_card.y()) - nav - 12.0 - 14.0,
+    );
+    paint_inner_surface(ctx, cal_surface, theme.radius.medium);
+    let title_h = app.calendar.title_height(&theme);
+    let cal_rect = Rect::from_xywh(
+        cal_surface.x(),
+        cal_surface.y() - title_h,
+        cal_surface.width(),
+        cal_surface.height() + title_h,
     );
     let weekdays: Vec<String> = (0..7).map(|day| app.tr(weekday_short_key(day))).collect();
     app.calendar.paint(ctx, cal_rect, "", &weekdays);
@@ -892,44 +1085,54 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
     let theme = *ctx.theme;
     let pad = 20.0;
     let date = app.selected_date;
-
-    ctx.label_left(
-        card.x() + pad,
-        card.y() + 30.0,
-        &format_date(app.prefs.date_format, date, true, &app.i18n().borrow()),
+    let tile = Rect::from_xywh(card.x() + pad, card.y() + 16.0, 32.0, 32.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    let date_text = format_date(app.prefs.date_format, date, true, &app.i18n().borrow());
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
+        &date_text,
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        (card.width() - pad * 2.0 - 44.0).max(0.0),
     );
-    let mut y = card.y() + 60.0;
+    let mut y = card.y() + 62.0;
 
     let holidays = app.holidays_for(date);
     if !holidays.is_empty() {
-        caption(
-            ctx,
+        let surface = Rect::from_xywh(
             card.x() + pad,
             y,
+            card.width() - pad * 2.0,
+            30.0 + holidays.len() as f64 * 22.0 + 6.0,
+        );
+        paint_inner_surface(ctx, surface, theme.radius.medium);
+        caption(
+            ctx,
+            surface.x() + 12.0,
+            surface.y() + 15.0,
             &app.tr("Holidays"),
             theme.colors.warning,
         );
-        y += 20.0;
+        let mut hy = surface.y() + 36.0;
         for name in holidays {
             ctx.scene.fill_circle(
-                Point::new(card.x() + pad + 4.0, y),
+                Point::new(surface.x() + 18.0, hy),
                 3.0,
                 theme.colors.warning,
             );
             ctx.label_left(
-                card.x() + pad + 14.0,
-                y,
+                surface.x() + 28.0,
+                hy,
                 &app.tr(name),
                 theme.typography.body.size,
                 weight::NORMAL,
                 theme.colors.text,
             );
-            y += 22.0;
+            hy += 22.0;
         }
-        y += 8.0;
+        y = surface.bottom() + 12.0;
     }
 
     let add_h = 38.0;
@@ -941,75 +1144,77 @@ fn paint_day_details(app: &mut App, ctx: &mut PaintCtx, card: Rect) {
     );
     let list_bottom = add.y() - 12.0;
 
-    caption(
+    paint_section(
         ctx,
-        card.x() + pad,
-        y,
+        Rect::from_xywh(card.x() + pad, y, card.width() - pad * 2.0, 30.0),
         &app.tr("Events"),
-        theme.colors.dim_text,
     );
-    y += 18.0;
+    y += 34.0;
 
     let events: Vec<crate::store::Event> = app.events_on(date).into_iter().cloned().collect();
     if events.is_empty() {
-        ctx.label_left(
-            card.x() + pad,
-            y + 8.0,
+        let empty = Rect::from_xywh(card.x() + pad, y, card.width() - pad * 2.0, 52.0);
+        paint_inner_surface(ctx, empty, theme.radius.medium);
+        ctx.label_center(
+            empty.center().x,
+            empty.center().y,
             &app.tr("No events for this day."),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
         );
     } else {
-        let row_h = 46.0;
+        let row_h = 52.0;
         let max_rows = (((list_bottom - y) / row_h).floor() as usize).max(0);
         for (index, event) in events.iter().take(max_rows).enumerate() {
             let row = Rect::from_xywh(
                 card.x() + pad,
                 y + index as f64 * row_h,
                 card.width() - pad * 2.0,
-                row_h - 4.0,
+                row_h - 6.0,
             );
+            paint_inner_surface(ctx, row, theme.radius.medium);
             if is_hovered(app, row) {
-                ctx.scene.fill_rounded_rect(
-                    row,
-                    theme.radius.small,
-                    theme.colors.shade.scale_alpha(0.8),
-                );
+                ctx.scene
+                    .fill_rounded_rect(row, theme.radius.medium, hover_fill(&theme));
             }
             let time_text = match event.start_minute {
                 Some(_) => event.start_label(app.prefs.use_24h),
                 None => app.tr("All day"),
             };
             let time_width = ctx.measure(&time_text, theme.typography.caption.size, weight::MEDIUM);
-            let title_x = row.x() + 8.0 + time_width.max(28.0) + 12.0;
+            let title_x = row.x() + 12.0 + time_width.max(28.0) + 12.0;
+            let title_w = (row.right() - 42.0 - title_x).max(0.0);
             ctx.label_left(
-                row.x() + 8.0,
+                row.x() + 12.0,
                 row.y() + row.height() * 0.34,
                 &time_text,
                 theme.typography.caption.size,
                 weight::MEDIUM,
                 theme.colors.accent,
             );
-            ctx.label_left(
+            ctx.label_left_fit(
                 title_x,
                 row.y() + row.height() * 0.34,
                 &event.title,
                 theme.typography.body.size,
                 weight::MEDIUM,
                 theme.colors.text,
+                title_w,
             );
             if !event.note.is_empty() {
-                caption(
-                    ctx,
+                ctx.label_left_fit(
                     title_x,
                     row.y() + row.height() * 0.74,
                     &event.note,
+                    theme.typography.caption.size,
+                    weight::NORMAL,
                     theme.colors.dim_text,
+                    title_w,
                 );
             }
-            let remove = Rect::from_xywh(row.right() - 28.0, row.center().y - 13.0, 26.0, 26.0);
-            paint_small_button(ctx, app, remove, "×");
+            let remove = Rect::from_xywh(row.right() - 38.0, row.center().y - 13.0, 26.0, 26.0);
+            paint_icon_button(ctx, app, remove, IconName::Close);
             hit(app, Action::DeleteEvent(event.id), remove);
             hit(app, Action::EditEvent(event.id), row);
         }
@@ -1068,17 +1273,28 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let pad = 20.0;
 
     // Wygląd.
-    heading(
+    paint_section(
         ctx,
-        appearance.x() + pad,
-        appearance.y() + 30.0,
+        Rect::from_xywh(
+            appearance.x() + pad,
+            appearance.y() + 10.0,
+            appearance.width() - pad * 2.0,
+            36.0,
+        ),
         &app.tr("Appearance"),
     );
-    let auto_row = Rect::from_xywh(
+    let appearance_surface = Rect::from_xywh(
         appearance.x() + pad,
-        appearance.y() + 50.0,
+        appearance.y() + 52.0,
         appearance.width() - pad * 2.0,
-        34.0,
+        (appearance.height() - 52.0 - 56.0).max(0.0),
+    );
+    paint_inner_surface(ctx, appearance_surface, theme.radius.medium);
+    let auto_row = Rect::from_xywh(
+        appearance_surface.x() + 12.0,
+        appearance_surface.y() + 8.0,
+        appearance_surface.width() - 24.0,
+        36.0,
     );
     ctx.label_left(
         auto_row.x(),
@@ -1097,23 +1313,32 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     paint_switch(ctx, app, switch, app.prefs.auto_theme);
     hit(app, Action::AutoTheme, switch);
 
-    paint_wrapped(
+    let desc_end = paint_wrapped(
         ctx,
-        appearance.x() + pad,
-        appearance.y() + 82.0,
-        appearance.width() - pad * 2.0,
+        appearance_surface.x() + 12.0,
+        auto_row.bottom() + 12.0,
+        appearance_surface.width() - 24.0,
         &app.tr("Switches the system appearance at fixed hours. Works when Luna is set to Auto."),
         theme.typography.caption.size,
         theme.colors.dim_text,
         15.0,
     );
-
+    let dark_y = desc_end - 6.0;
+    ctx.scene.fill_rect(
+        Rect::from_xywh(
+            appearance_surface.x() + 12.0,
+            dark_y + 36.0,
+            appearance_surface.width() - 24.0,
+            1.0,
+        ),
+        theme.colors.border.scale_alpha(0.55),
+    );
     paint_hour_row(
         app,
         ctx,
-        appearance.x() + pad,
-        appearance.y() + 132.0,
-        appearance.width() - pad * 2.0,
+        appearance_surface.x() + 12.0,
+        dark_y,
+        appearance_surface.width() - 24.0,
         &app.tr("Dark theme from"),
         app.prefs.dark_hour,
         Action::DarkHour(-1),
@@ -1123,9 +1348,9 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     paint_hour_row(
         app,
         ctx,
-        appearance.x() + pad,
-        appearance.y() + 174.0,
-        appearance.width() - pad * 2.0,
+        appearance_surface.x() + 12.0,
+        dark_y + 40.0,
+        appearance_surface.width() - 24.0,
         &app.tr("Light theme from"),
         app.prefs.light_hour,
         Action::LightHour(-1),
@@ -1151,13 +1376,38 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     }
 
     // Zegar.
-    heading(ctx, clock.x() + pad, clock.y() + 28.0, &app.tr("Clock"));
+    paint_section(
+        ctx,
+        Rect::from_xywh(
+            clock.x() + pad,
+            clock.y() + 10.0,
+            clock.width() - pad * 2.0,
+            36.0,
+        ),
+        &app.tr("Clock"),
+    );
+    let clock_surface = Rect::from_xywh(
+        clock.x() + pad,
+        clock.y() + 52.0,
+        clock.width() - pad * 2.0,
+        (clock.height() - 64.0).max(0.0),
+    );
+    paint_inner_surface(ctx, clock_surface, theme.radius.medium);
+    ctx.scene.fill_rect(
+        Rect::from_xywh(
+            clock_surface.x() + 12.0,
+            clock_surface.y() + 39.0,
+            clock_surface.width() - 24.0,
+            1.0,
+        ),
+        theme.colors.border.scale_alpha(0.55),
+    );
     paint_switch_row(
         app,
         ctx,
-        clock.x() + pad,
-        clock.y() + 58.0,
-        clock.width() - pad * 2.0,
+        clock_surface.x() + 12.0,
+        clock_surface.y() + 10.0,
+        clock_surface.width() - 24.0,
         &app.tr("Show seconds"),
         app.prefs.show_seconds,
         Action::ShowSeconds,
@@ -1166,9 +1416,9 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     paint_switch_row(
         app,
         ctx,
-        clock.x() + pad,
-        clock.y() + 98.0,
-        clock.width() - pad * 2.0,
+        clock_surface.x() + 12.0,
+        clock_surface.y() + 44.0,
+        clock_surface.width() - 24.0,
         &app.tr("24-hour clock"),
         app.prefs.use_24h,
         Action::Use24h,
@@ -1176,17 +1426,28 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     );
 
     // Prywatność.
-    heading(
+    paint_section(
         ctx,
-        privacy.x() + pad,
-        privacy.y() + 28.0,
+        Rect::from_xywh(
+            privacy.x() + pad,
+            privacy.y() + 10.0,
+            privacy.width() - pad * 2.0,
+            36.0,
+        ),
         &app.tr("Privacy"),
     );
-    let mut y = paint_wrapped(
-        ctx,
+    let privacy_surface = Rect::from_xywh(
         privacy.x() + pad,
         privacy.y() + 52.0,
         privacy.width() - pad * 2.0,
+        (privacy.height() - 64.0).max(0.0),
+    );
+    paint_inner_surface(ctx, privacy_surface, theme.radius.medium);
+    let mut y = paint_wrapped(
+        ctx,
+        privacy_surface.x() + 12.0,
+        privacy_surface.y() + 18.0,
+        privacy_surface.width() - 24.0,
         &app.tr(
             "All events are stored only on this device. Holidays are calculated offline from built-in rules — Luna Clock never sends your data anywhere.",
         ),
@@ -1194,62 +1455,81 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         theme.colors.dim_text,
         16.0,
     );
-    y += 8.0;
+    y += 2.0;
     caption(
         ctx,
-        privacy.x() + pad,
+        privacy_surface.x() + 12.0,
         y,
         &format!("{}: {}", app.tr("Events stored"), app.events.len()),
         theme.colors.dim_text,
     );
     y += 20.0;
     if let Some(path) = app.events.path() {
-        caption(
-            ctx,
-            privacy.x() + pad,
+        ctx.label_left_fit(
+            privacy_surface.x() + 12.0,
             y,
             &path.display().to_string(),
+            theme.typography.caption.size,
+            weight::NORMAL,
             theme.colors.dim_text,
+            (privacy_surface.width() - 24.0).max(0.0),
         );
     }
 
     // Kalendarz: kraj, święta, import/eksport.
-    heading(
+    paint_section(
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 30.0,
+        Rect::from_xywh(
+            calendar.x() + pad,
+            calendar.y() + 10.0,
+            calendar.width() - pad * 2.0,
+            36.0,
+        ),
         &app.tr("Calendar"),
     );
+    let country_surface = Rect::from_xywh(
+        calendar.x() + pad,
+        calendar.y() + 52.0,
+        calendar.width() - pad * 2.0,
+        118.0,
+    );
+    paint_inner_surface(ctx, country_surface, theme.radius.medium);
     caption(
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 62.0,
+        country_surface.x() + 12.0,
+        country_surface.y() + 18.0,
         &app.tr("Country"),
         theme.colors.dim_text,
     );
-    ctx.label_left(
-        calendar.x() + pad,
-        calendar.y() + 86.0,
+    let country_width = (country_surface.width() - 24.0 - 106.0).max(0.0);
+    ctx.label_left_fit(
+        country_surface.x() + 12.0,
+        country_surface.y() + 42.0,
         &app.country_label(),
         theme.typography.body.size,
         weight::MEDIUM,
         theme.colors.text,
+        country_width,
     );
     let change = Rect::from_xywh(
-        calendar.right() - pad - 96.0,
-        calendar.y() + 64.0,
+        country_surface.right() - 12.0 - 96.0,
+        country_surface.y() + 12.0,
         96.0,
         32.0,
     );
     paint_button(ctx, app, change, &app.tr("Change"), ButtonVariant::Flat);
     hit(app, Action::PickCountry, change);
 
-    let detect = Rect::from_xywh(
-        calendar.x() + pad,
-        calendar.y() + 108.0,
-        calendar.width() - pad * 2.0,
-        28.0,
+    ctx.scene.fill_rect(
+        Rect::from_xywh(
+            country_surface.x() + 12.0,
+            country_surface.y() + 64.0,
+            country_surface.width() - 24.0,
+            1.0,
+        ),
+        theme.colors.border.scale_alpha(0.55),
     );
+    let detect_y = country_surface.y() + 74.0;
     if app.detected_country.is_some() {
         let text = format!(
             "{}: {} ({})",
@@ -1257,15 +1537,21 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             app.tr(holidays::country_name(app.detected_country.unwrap_or(""))),
             app.detected_country.unwrap_or("")
         );
-        ctx.label_left(
-            detect.x(),
-            detect.center().y,
+        ctx.label_left_fit(
+            country_surface.x() + 12.0,
+            detect_y + 14.0,
             &text,
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
+            (country_surface.width() - 24.0 - 124.0).max(0.0),
         );
-        let use_detected = Rect::from_xywh(calendar.right() - pad - 116.0, detect.y(), 116.0, 28.0);
+        let use_detected = Rect::from_xywh(
+            country_surface.right() - 12.0 - 116.0,
+            detect_y,
+            116.0,
+            28.0,
+        );
         paint_button(
             ctx,
             app,
@@ -1275,21 +1561,30 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         );
         hit(app, Action::DetectCountry, use_detected);
     } else {
-        caption(
-            ctx,
-            detect.x(),
-            detect.center().y,
+        ctx.label_left_fit(
+            country_surface.x() + 12.0,
+            detect_y + 14.0,
             &app.tr("Country is detected from your language and time zone."),
+            theme.typography.caption.size,
+            weight::NORMAL,
             theme.colors.dim_text,
+            (country_surface.width() - 24.0).max(0.0),
         );
     }
 
+    let holidays_surface = Rect::from_xywh(
+        calendar.x() + pad,
+        country_surface.bottom() + 12.0,
+        calendar.width() - pad * 2.0,
+        48.0,
+    );
+    paint_inner_surface(ctx, holidays_surface, theme.radius.medium);
     paint_switch_row(
         app,
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 148.0,
-        calendar.width() - pad * 2.0,
+        holidays_surface.x() + 12.0,
+        holidays_surface.center().y - theme.metrics.switch.height / 2.0,
+        holidays_surface.width() - 24.0,
         &app.tr("Show holidays"),
         app.prefs.show_holidays,
         Action::ShowHolidays,
@@ -1297,85 +1592,93 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     );
 
     // Format daty — cztery niezależne wybory, każdy cyklicznie klikany.
+    let format_label_y = holidays_surface.bottom() + 18.0;
     caption(
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 200.0,
+        calendar.x() + pad + 4.0,
+        format_label_y,
         &app.tr("Date format"),
         theme.colors.dim_text,
     );
-    let date_button = (calendar.width() - pad * 2.0).min(190.0);
+    let format_surface = Rect::from_xywh(
+        calendar.x() + pad,
+        format_label_y + 12.0,
+        calendar.width() - pad * 2.0,
+        158.0,
+    );
+    paint_inner_surface(ctx, format_surface, theme.radius.medium);
+    for index in 1..4 {
+        ctx.scene.fill_rect(
+            Rect::from_xywh(
+                format_surface.x() + 12.0,
+                format_surface.y() + 10.0 + index as f64 * 36.0 - 3.0,
+                format_surface.width() - 24.0,
+                1.0,
+            ),
+            theme.colors.border.scale_alpha(0.55),
+        );
+    }
+    let date_button = (format_surface.width() - 24.0).min(190.0);
     let fields_value = app.prefs.date_format.fields.label(&app.i18n().borrow());
-    paint_choice_row(
+    app.date_choice_anchors[DateChoice::Fields.index()] = paint_choice_row(
         app,
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 218.0,
-        calendar.width() - pad * 2.0,
+        format_surface.x() + 12.0,
+        format_surface.y() + 10.0,
+        format_surface.width() - 24.0,
         &app.tr("Fields"),
         &fields_value,
-        Action::CycleDateFields,
+        Action::OpenDateChoice(DateChoice::Fields),
         date_button,
         theme,
     );
     let style_value = app.prefs.date_format.style.label(&app.i18n().borrow());
-    paint_choice_row(
+    app.date_choice_anchors[DateChoice::Style.index()] = paint_choice_row(
         app,
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 254.0,
-        calendar.width() - pad * 2.0,
+        format_surface.x() + 12.0,
+        format_surface.y() + 46.0,
+        format_surface.width() - 24.0,
         &app.tr("Style"),
         &style_value,
-        Action::CycleDateStyle,
+        Action::OpenDateChoice(DateChoice::Style),
         date_button,
         theme,
     );
     let order_value = app.prefs.date_format.order.label(&app.i18n().borrow());
-    paint_choice_row(
+    app.date_choice_anchors[DateChoice::Order.index()] = paint_choice_row(
         app,
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 290.0,
-        calendar.width() - pad * 2.0,
+        format_surface.x() + 12.0,
+        format_surface.y() + 82.0,
+        format_surface.width() - 24.0,
         &app.tr("Order"),
         &order_value,
-        Action::CycleDateOrder,
+        Action::OpenDateChoice(DateChoice::Order),
         date_button,
         theme,
     );
-    paint_choice_row(
+    app.date_choice_anchors[DateChoice::Separator.index()] = paint_choice_row(
         app,
         ctx,
-        calendar.x() + pad,
-        calendar.y() + 326.0,
-        calendar.width() - pad * 2.0,
+        format_surface.x() + 12.0,
+        format_surface.y() + 118.0,
+        format_surface.width() - 24.0,
         &app.tr("Separator"),
         app.prefs.date_format.separator.label(),
-        Action::CycleDateSeparator,
+        Action::OpenDateChoice(DateChoice::Separator),
         date_button,
         theme,
     );
 
-    ctx.scene.fill_rect(
-        Rect::from_xywh(
-            calendar.x() + pad,
-            calendar.y() + 368.0,
-            calendar.width() - pad * 2.0,
-            1.0,
-        ),
-        theme.colors.border,
-    );
-
-    let mut upcoming_y = calendar.y() + 390.0;
+    let upcoming_label_y = format_surface.bottom() + 18.0;
     caption(
         ctx,
-        calendar.x() + pad,
-        upcoming_y,
+        calendar.x() + pad + 4.0,
+        upcoming_label_y,
         &app.tr("Upcoming holidays"),
         theme.colors.dim_text,
     );
-    upcoming_y += 22.0;
     let country = app.country_code();
     let mut upcoming = Vec::new();
     if !country.is_empty() {
@@ -1390,39 +1693,51 @@ fn paint_settings(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
             }
         }
     }
+    let upcoming_y = upcoming_label_y + 16.0;
     if upcoming.is_empty() {
         caption(
             ctx,
-            calendar.x() + pad,
-            upcoming_y,
+            calendar.x() + pad + 4.0,
+            upcoming_y + 10.0,
             &app.tr("Choose a country to see its public holidays."),
             theme.colors.dim_text,
         );
     } else {
-        for holiday in upcoming.iter().take(2) {
+        let shown = upcoming.len().min(2);
+        let surface = Rect::from_xywh(
+            calendar.x() + pad,
+            upcoming_y,
+            calendar.width() - pad * 2.0,
+            16.0 + shown as f64 * 22.0,
+        );
+        paint_inner_surface(ctx, surface, theme.radius.medium);
+        let mut row_y = surface.y() + 18.0;
+        for holiday in upcoming.iter().take(shown) {
             ctx.scene.fill_circle(
-                Point::new(calendar.x() + pad + 4.0, upcoming_y),
+                Point::new(surface.x() + 16.0, row_y),
                 3.0,
                 theme.colors.warning,
             );
-            ctx.label_left(
-                calendar.x() + pad + 14.0,
-                upcoming_y,
-                &format!(
-                    "{} — {}",
-                    format_date(
-                        app.prefs.date_format,
-                        holiday.date,
-                        false,
-                        &app.i18n().borrow(),
-                    ),
-                    app.tr(holiday.name)
+            let text = format!(
+                "{} — {}",
+                format_date(
+                    app.prefs.date_format,
+                    holiday.date,
+                    false,
+                    &app.i18n().borrow(),
                 ),
+                app.tr(holiday.name)
+            );
+            ctx.label_left_fit(
+                surface.x() + 26.0,
+                row_y,
+                &text,
                 theme.typography.caption.size,
                 weight::NORMAL,
                 theme.colors.text,
+                (surface.width() - 38.0).max(0.0),
             );
-            upcoming_y += 22.0;
+            row_y += 22.0;
         }
     }
 
@@ -1526,7 +1841,7 @@ fn paint_choice_row(
     action: Action,
     button_w: f64,
     theme: Theme,
-) {
+) -> Rect {
     ctx.label_left(
         x,
         y + 15.0,
@@ -1538,38 +1853,67 @@ fn paint_choice_row(
     let button = Rect::from_xywh(x + width - button_w, y, button_w, 30.0);
     paint_button(ctx, app, button, value, ButtonVariant::Flat);
     hit(app, action, button);
+    button
 }
 
-// ── Modal: wydarzenie ──
-
-fn paint_modal_overlay(ctx: &mut PaintCtx, size: Size) {
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.38));
-}
+// ── Modale ──
 
 fn modal_card(ctx: &mut PaintCtx, size: Size, width: f64, height: f64) -> Rect {
-    let width = width.min(size.width - 60.0).max(280.0);
-    let height = height.min(size.height - 60.0).max(200.0);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
-    );
+    paint_modal_card(ctx, size, width, height)
+}
+
+fn paint_modal_header(
+    ctx: &mut PaintCtx,
+    card: Rect,
+    title: &str,
+    subtitle: &str,
+    icon: IconName,
+    close_hovered: bool,
+) -> Rect {
     let theme = *ctx.theme;
-    ctx.scene.fill_rounded_rect(
-        Rect::from_xywh(card.x() + 2.0, card.y() + 6.0, card.width(), card.height()),
-        theme.radius.large,
-        Color::rgba(0.0, 0.0, 0.0, 0.22),
-    );
-    paint_card(ctx, card);
-    card
+    let pad = 22.0;
+    let tile = Rect::from_xywh(card.x() + pad, card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(icon).accent().paint(ctx, tile);
+    let title_x = tile.right() + 12.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let text_w = (close.x() - 10.0 - title_x).max(0.0);
+    if subtitle.is_empty() {
+        ctx.label_left_fit(
+            title_x,
+            tile.center().y,
+            title,
+            theme.typography.heading.size,
+            weight::BOLD,
+            theme.colors.text,
+            text_w,
+        );
+    } else {
+        ctx.label_left_fit(
+            title_x,
+            tile.center().y - 8.0,
+            title,
+            theme.typography.heading.size,
+            weight::BOLD,
+            theme.colors.text,
+            text_w,
+        );
+        ctx.label_left_fit(
+            title_x,
+            tile.center().y + 10.0,
+            subtitle,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+            text_w,
+        );
+    }
+    paint_close_button(ctx, close, close_hovered);
+    close
 }
 
 fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
-    paint_modal_overlay(ctx, size);
     let theme = *ctx.theme;
-    let card = modal_card(ctx, size, 540.0, 460.0);
+    let card = modal_card(ctx, size, 540.0, 500.0);
     app.modal_rect = Some(card);
     let pointer = app.pointer;
     let pad = 22.0;
@@ -1600,49 +1944,58 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         .and_then(|form| form.error)
         .map(|error| app.tr(error));
 
+    let close_hovered = app.pointer.is_some_and(|point| {
+        Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0).contains(point)
+    });
+    let close = paint_modal_header(
+        ctx,
+        card,
+        &heading_text,
+        &date_text,
+        IconName::Edit,
+        close_hovered,
+    );
+
+    let group = Rect::from_xywh(card.x() + pad, card.y() + 76.0, inner_w, 270.0);
+    paint_inner_surface(ctx, group, theme.radius.medium);
+
     let Some(form) = app.form.as_mut() else {
         return;
     };
     let hits = &mut app.hits;
-
-    heading(ctx, card.x() + pad, card.y() + 28.0, &heading_text);
-    caption(
-        ctx,
-        card.x() + pad,
-        card.y() + 54.0,
-        &date_text,
-        theme.colors.dim_text,
-    );
+    push_hit(hits, Action::FormCancel, close);
 
     form.title.set_focused(form.focus == FormField::Title);
     form.time.set_focused(form.focus == FormField::Time);
     form.note.set_focused(form.focus == FormField::Note);
 
-    let mut y = card.y() + 78.0;
+    let gx = group.x() + 12.0;
+    let gw = group.width() - 24.0;
     let field_h = theme.metrics.entry.height.max(32.0);
+    let mut y = group.y() + 12.0;
 
-    caption(ctx, card.x() + pad, y, &title_label, theme.colors.dim_text);
-    let title = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
+    caption(ctx, gx, y + 4.0, &title_label, theme.colors.dim_text);
+    let title = Rect::from_xywh(gx, y + 12.0, gw, field_h);
     form.title.paint(ctx, title);
     push_hit(hits, Action::FormFocus(FormField::Title), title);
-    y += 12.0 + field_h + 16.0;
+    y += 12.0 + field_h + 12.0;
 
-    caption(ctx, card.x() + pad, y, &time_label, theme.colors.dim_text);
-    let time = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
+    caption(ctx, gx, y + 4.0, &time_label, theme.colors.dim_text);
+    let time = Rect::from_xywh(gx, y + 12.0, gw, field_h);
     form.time.paint(ctx, time);
     push_hit(hits, Action::FormFocus(FormField::Time), time);
-    y += 12.0 + field_h + 16.0;
+    y += 12.0 + field_h + 12.0;
 
     caption(
         ctx,
-        card.x() + pad,
-        y,
+        gx,
+        y + 4.0,
         &duration_label_text,
         theme.colors.dim_text,
     );
-    let dur_y = y + 10.0;
-    let minus = Rect::from_xywh(card.x() + pad, dur_y, 34.0, field_h);
-    let plus = Rect::from_xywh(card.x() + pad + inner_w - 34.0, dur_y, 34.0, field_h);
+    let dur_y = y + 12.0;
+    let minus = Rect::from_xywh(gx, dur_y, 34.0, field_h);
+    let plus = Rect::from_xywh(gx + gw - 34.0, dur_y, 34.0, field_h);
     paint_small_button_state(
         ctx,
         minus,
@@ -1663,25 +2016,24 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         duration_label(form.duration())
     };
     ctx.label_center(
-        card.center().x,
+        group.center().x,
         dur_y + field_h / 2.0,
         &duration_text,
         theme.typography.body.size,
         weight::MEDIUM,
         theme.colors.text,
     );
-    y += 10.0 + field_h + 16.0;
+    y += 12.0 + field_h + 12.0;
 
-    caption(ctx, card.x() + pad, y, &note_label, theme.colors.dim_text);
-    let note = Rect::from_xywh(card.x() + pad, y + 12.0, inner_w, field_h);
+    caption(ctx, gx, y + 4.0, &note_label, theme.colors.dim_text);
+    let note = Rect::from_xywh(gx, y + 12.0, gw, field_h);
     form.note.paint(ctx, note);
     push_hit(hits, Action::FormFocus(FormField::Note), note);
-    y += 12.0 + field_h + 10.0;
 
     if let Some(error) = &error_text {
         ctx.label_left(
             card.x() + pad,
-            y,
+            group.bottom() + 18.0,
             error,
             theme.typography.caption.size,
             weight::MEDIUM,
@@ -1718,9 +2070,8 @@ fn paint_form(app: &mut App, ctx: &mut PaintCtx, size: Size) {
 // ── Modal: lista stref/krajów ──
 
 fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
-    paint_modal_overlay(ctx, size);
     let theme = *ctx.theme;
-    let card = modal_card(ctx, size, 540.0, 520.0);
+    let card = modal_card(ctx, size, 540.0, 540.0);
     app.modal_rect = Some(card);
     let pad = 22.0;
     let Some(kind) = app.picker.as_ref().map(|picker| picker.kind) else {
@@ -1747,43 +2098,54 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         PickerKind::Zone => app.tr("Add time zone"),
         PickerKind::Country => app.tr("Choose country"),
     };
-    heading(ctx, card.x() + pad, card.y() + 28.0, &title);
+    let close_hovered = app.pointer.is_some_and(|point| {
+        Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0).contains(point)
+    });
+    let close = paint_modal_header(ctx, card, &title, "", IconName::Globe, close_hovered);
 
     let search = Rect::from_xywh(
         card.x() + pad,
-        card.y() + 54.0,
+        card.y() + 72.0,
         card.width() - pad * 2.0,
         theme.metrics.entry.height.max(32.0),
     );
+    let list_surface = Rect::from_xywh(
+        card.x() + pad,
+        search.bottom() + 12.0,
+        card.width() - pad * 2.0,
+        ((card.bottom() - 20.0 - 38.0 - 12.0) - (search.bottom() + 12.0)).max(0.0),
+    );
+    paint_inner_surface(ctx, list_surface, theme.radius.medium);
     let (picker, hits) = match app.picker.as_mut() {
         Some(picker) => (picker, &mut app.hits),
         None => return,
     };
     picker.query.paint(ctx, search);
+    push_hit(hits, Action::PickerCancel, close);
 
-    let list_top = search.bottom() + 12.0;
-    let list_bottom = card.bottom() - 20.0 - 38.0 - 12.0;
+    let list_inner = list_surface.deflate(Insets::splat(6.0));
     let row_h = 34.0;
-    let visible = (((list_bottom - list_top) / row_h).floor() as usize).max(1);
+    let visible = ((list_inner.height() / row_h).floor() as usize).max(1);
     let start = if selected >= visible {
         selected + 1 - visible
     } else {
         0
     };
     if values.is_empty() {
-        caption(
-            ctx,
-            card.x() + pad,
-            list_top + 14.0,
+        ctx.label_center(
+            list_surface.center().x,
+            list_surface.center().y,
             &no_results,
+            theme.typography.body.size,
+            weight::NORMAL,
             theme.colors.dim_text,
         );
     }
     for (offset, index) in (start..values.len().min(start + visible)).enumerate() {
         let row = Rect::from_xywh(
-            card.x() + pad,
-            list_top + offset as f64 * row_h,
-            card.width() - pad * 2.0,
+            list_inner.x(),
+            list_inner.y() + offset as f64 * row_h,
+            list_inner.width(),
             row_h - 2.0,
         );
         if index == selected {
@@ -1793,21 +2155,19 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
                 theme.colors.accent.scale_alpha(0.18),
             );
             ctx.scene
-                .stroke_rounded_rect(row, theme.radius.small, 1.5, theme.colors.accent);
+                .stroke_rounded_rect(row, theme.radius.small, 1.0, theme.colors.accent);
         } else if pointer.is_some_and(|point| row.contains(point)) {
-            ctx.scene.fill_rounded_rect(
-                row,
-                theme.radius.small,
-                theme.colors.shade.scale_alpha(1.6),
-            );
+            ctx.scene
+                .fill_rounded_rect(row, theme.radius.small, hover_fill(&theme));
         }
-        ctx.label_left(
+        ctx.label_left_fit(
             row.x() + 10.0,
             row.center().y,
             &labels[index],
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.text,
+            (row.width() - 20.0).max(0.0),
         );
         push_hit(hits, Action::PickerApply(index), row);
     }
@@ -1831,9 +2191,8 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, size: Size) {
 // ── Modal: import .ics ──
 
 fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
-    paint_modal_overlay(ctx, size);
     let theme = *ctx.theme;
-    let card = modal_card(ctx, size, 500.0, 270.0);
+    let card = modal_card(ctx, size, 500.0, 310.0);
     app.modal_rect = Some(card);
     let pad = 22.0;
     let pointer = app.pointer;
@@ -1848,38 +2207,17 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         .map(|error| app.tr(error));
     let cancel_label = app.tr("Cancel");
     let import_label = app.tr("Import");
-    let Some(importer) = app.importer.as_mut() else {
-        return;
-    };
-    let hits = &mut app.hits;
-    heading(ctx, card.x() + pad, card.y() + 28.0, &heading_text);
-    paint_wrapped(
+    let close_hovered = app.pointer.is_some_and(|point| {
+        Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0).contains(point)
+    });
+    let close = paint_modal_header(
         ctx,
-        card.x() + pad,
-        card.y() + 58.0,
-        card.width() - pad * 2.0,
-        &description,
-        theme.typography.caption.size,
-        theme.colors.dim_text,
-        16.0,
+        card,
+        &heading_text,
+        "",
+        IconName::Attachment,
+        close_hovered,
     );
-    let entry = Rect::from_xywh(
-        card.x() + pad,
-        card.y() + 110.0,
-        card.width() - pad * 2.0,
-        theme.metrics.entry.height.max(32.0),
-    );
-    importer.path.paint(ctx, entry);
-    if let Some(error) = &error_text {
-        ctx.label_left(
-            card.x() + pad,
-            entry.bottom() + 16.0,
-            error,
-            theme.typography.caption.size,
-            weight::MEDIUM,
-            theme.colors.error,
-        );
-    }
     let button_h = 38.0;
     let import = Rect::from_xywh(
         card.right() - pad - 110.0,
@@ -1888,6 +2226,47 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         button_h,
     );
     let cancel = Rect::from_xywh(import.x() - 10.0 - 100.0, import.y(), 100.0, button_h);
+    let surface = Rect::from_xywh(
+        card.x() + pad,
+        card.y() + 70.0,
+        card.width() - pad * 2.0,
+        (import.y() - 14.0 - (card.y() + 70.0)).max(0.0),
+    );
+    paint_inner_surface(ctx, surface, theme.radius.medium);
+
+    let Some(importer) = app.importer.as_mut() else {
+        return;
+    };
+    let hits = &mut app.hits;
+    push_hit(hits, Action::ImportCancel, close);
+    let desc_end = paint_wrapped(
+        ctx,
+        surface.x() + 12.0,
+        surface.y() + 20.0,
+        surface.width() - 24.0,
+        &description,
+        theme.typography.caption.size,
+        theme.colors.dim_text,
+        16.0,
+    );
+    let entry = Rect::from_xywh(
+        surface.x() + 12.0,
+        desc_end - 2.0,
+        surface.width() - 24.0,
+        theme.metrics.entry.height.max(32.0),
+    );
+    importer.path.paint(ctx, entry);
+    if let Some(error) = &error_text {
+        ctx.label_left_fit(
+            surface.x() + 12.0,
+            entry.bottom() + 16.0,
+            error,
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.error,
+            (surface.width() - 24.0).max(0.0),
+        );
+    }
     paint_button_state(
         ctx,
         cancel,
@@ -1906,6 +2285,183 @@ fn paint_importer(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     push_hit(hits, Action::ImportSubmit, import);
 }
 
+// ── Okna informacyjne ──
+
+struct InfoModalLayout {
+    card: Rect,
+    close: Rect,
+    done: Rect,
+}
+
+fn about_layout(size: Size, theme: &Theme) -> InfoModalLayout {
+    let card = centered_modal(size, 440.0, 390.0);
+    let inner = card.deflate(Insets::symmetric(20.0, 18.0));
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
+    let button_h = theme.metrics.button.height;
+    let done_w = 120.0;
+    let done = Rect::from_xywh(
+        card.center().x - done_w / 2.0,
+        inner.bottom() - button_h,
+        done_w,
+        button_h,
+    );
+    InfoModalLayout { card, close, done }
+}
+
+fn paint_about(app: &App, ctx: &mut PaintCtx, size: Size) {
+    let theme = *ctx.theme;
+    let lay = about_layout(size, &theme);
+    paint_modal_card(ctx, size, 440.0, 390.0);
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
+
+    let center = lay.card.center();
+    let icon_rect = Rect::from_xywh(center.x - 32.0, lay.card.y() + 34.0, 64.0, 64.0);
+    IconTile::new(IconName::Clock)
+        .accent()
+        .paint(ctx, icon_rect);
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 126.0,
+        &app.tr("Time"),
+        theme.typography.title.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 148.0,
+        env!("CARGO_PKG_VERSION"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    let text_w = (lay.card.width() - 80.0).max(160.0);
+    let text_x = center.x - text_w / 2.0;
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 168.0, text_w, 44.0),
+        &app.tr("World clock, timer, stopwatch and calendar"),
+        theme.typography.body.size,
+        theme.typography.body.line_height,
+        weight::NORMAL,
+        theme.colors.text,
+        2,
+    );
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 216.0, text_w, 58.0),
+        &app.tr("All events are stored only on this device. Holidays are calculated offline from built-in rules — Luna Clock never sends your data anywhere."),
+        theme.typography.caption.size,
+        theme.typography.caption.line_height,
+        weight::NORMAL,
+        theme.colors.dim_text,
+        3,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 292.0,
+        "© 2026 Luna Project · GPL-3.0-or-later",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.accent,
+    );
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
+    done.set_hovered(is_hovered(app, lay.done));
+    done.paint(ctx, lay.done);
+}
+
+fn shortcuts_layout(size: Size, theme: &Theme) -> InfoModalLayout {
+    let card = centered_modal(size, 500.0, 470.0);
+    let inner = card.deflate(Insets::symmetric(22.0, 20.0));
+    let close = Rect::from_xywh(card.right() - 22.0 - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let button_h = theme.metrics.button.height;
+    let done_w = 120.0;
+    let done = Rect::from_xywh(
+        card.center().x - done_w / 2.0,
+        inner.bottom() - button_h,
+        done_w,
+        button_h,
+    );
+    InfoModalLayout { card, close, done }
+}
+
+fn paint_shortcuts(app: &App, ctx: &mut PaintCtx, size: Size) {
+    let theme = *ctx.theme;
+    let lay = shortcuts_layout(size, &theme);
+    paint_modal_card(ctx, size, 500.0, 470.0);
+    paint_modal_header(
+        ctx,
+        lay.card,
+        &app.tr("Keyboard Shortcuts"),
+        "",
+        IconName::Keyboard,
+        is_hovered(app, lay.close),
+    );
+    let list = Rect::from_xywh(
+        lay.card.x() + 22.0,
+        lay.card.y() + 76.0,
+        lay.card.width() - 44.0,
+        (lay.done.y() - 14.0 - (lay.card.y() + 76.0)).max(0.0),
+    );
+    paint_inner_surface(ctx, list, theme.radius.medium);
+    let rows = [
+        (
+            "1–5".to_owned(),
+            format!(
+                "{} · {} · {} · {} · {}",
+                app.tr("Clock"),
+                app.tr("Timer"),
+                app.tr("Stopwatch"),
+                app.tr("Calendar"),
+                app.tr("Settings")
+            ),
+        ),
+        ("Tab".to_owned(), app.tr("Next page")),
+        (
+            "Space".to_owned(),
+            format!(
+                "{} / {} · {}",
+                app.tr("Start"),
+                app.tr("Pause"),
+                app.tr("Today")
+            ),
+        ),
+        ("T".to_owned(), app.tr("Today")),
+        ("N".to_owned(), app.tr("Add event")),
+        (
+            "← / →".to_owned(),
+            format!("{} / {}", app.tr("Previous month"), app.tr("Next month")),
+        ),
+        ("Ctrl+,".to_owned(), app.tr("Settings")),
+        ("?".to_owned(), app.tr("Keyboard Shortcuts")),
+        ("F1".to_owned(), app.tr("About Time")),
+        ("Ctrl+Q".to_owned(), app.tr("Quit")),
+    ];
+    let row_h = 30.0;
+    let mut row_y = list.y() + 18.0;
+    for (key, description) in rows {
+        ctx.label_left(
+            list.x() + 12.0,
+            row_y,
+            &key,
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.accent,
+        );
+        ctx.label_left_fit(
+            list.x() + 96.0,
+            row_y,
+            &description,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+            (list.width() - 108.0).max(0.0),
+        );
+        row_y += row_h;
+    }
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
+    done.set_hovered(is_hovered(app, lay.done));
+    done.paint(ctx, lay.done);
+}
+
 // ── Zdarzenia ──
 
 pub fn handle_events(
@@ -1919,6 +2475,19 @@ pub fn handle_events(
     let header = HeaderBar::new().controls(ControlsSide::Right);
     let modal_open = app.form.is_some() || app.picker.is_some() || app.importer.is_some();
 
+    if app.about_open || app.shortcuts_open {
+        handle_info_modal_events(app, events, size, theme);
+        return;
+    }
+    if app.menu.is_some() {
+        handle_menu_events(app, events, size, theme, text, &layout);
+        return;
+    }
+    if app.date_menu.is_some() {
+        handle_date_menu_events(app, events, size, theme, text);
+        return;
+    }
+
     for event in events {
         match event {
             Event::PointerButton(button)
@@ -1930,6 +2499,10 @@ pub fn handle_events(
                         WindowControl::Maximize => app.pending_maximize = true,
                         WindowControl::Close => app.pending_close = true,
                     }
+                    continue;
+                }
+                if layout.menu.contains(button.position) {
+                    app.open_menu(layout.menu);
                     continue;
                 }
                 let action = app
@@ -1970,6 +2543,203 @@ pub fn handle_events(
                 handle_key(app, key);
             }
             Event::Paste(input) => insert_text(app, &input),
+            Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
+            _ => {}
+        }
+    }
+}
+
+fn handle_info_modal_events(app: &mut App, events: &[Event], size: Size, theme: &Theme) {
+    let about = app.about_open;
+    let lay = if about {
+        about_layout(size, theme)
+    } else {
+        shortcuts_layout(size, theme)
+    };
+    for event in events {
+        match event {
+            Event::PointerButton(button)
+                if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
+            {
+                let pos = button.position;
+                if lay.done.contains(pos) || lay.close.contains(pos) || !lay.card.contains(pos) {
+                    app.about_open = false;
+                    app.shortcuts_open = false;
+                    break;
+                }
+            }
+            Event::PointerMotion { position, .. } => app.pointer = Some(*position),
+            Event::PointerLeave => app.pointer = None,
+            Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == KEY_ESCAPE => {
+                app.about_open = false;
+                app.shortcuts_open = false;
+                break;
+            }
+            Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
+            _ => {}
+        }
+    }
+}
+
+fn handle_menu_events(
+    app: &mut App,
+    events: &[Event],
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    layout: &Chrome,
+) {
+    let header = HeaderBar::new().controls(ControlsSide::Right);
+    for event in events {
+        match event {
+            Event::PointerButton(button)
+                if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
+            {
+                let pos = button.position;
+                if let Some(control) = header.control_at(layout.header, theme, pos) {
+                    match control {
+                        WindowControl::Minimize => app.pending_minimize = true,
+                        WindowControl::Maximize => app.pending_maximize = true,
+                        WindowControl::Close => app.pending_close = true,
+                    }
+                    continue;
+                }
+                let panel = app
+                    .menu
+                    .as_ref()
+                    .map(|state| menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                let activated = app
+                    .menu
+                    .as_mut()
+                    .and_then(|state| state.menu.click_at(panel, pos, theme));
+                if let Some(index) = activated {
+                    app.run_menu(index);
+                } else if !panel.contains(pos) {
+                    app.menu = None;
+                }
+            }
+            Event::PointerMotion { position, .. } => {
+                app.pointer = Some(*position);
+                app.controls_hover = header.control_at(layout.header, theme, *position);
+                let panel = app
+                    .menu
+                    .as_ref()
+                    .map(|state| menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                if let Some(state) = app.menu.as_mut() {
+                    state.menu.hover_at(panel, Some(*position), theme);
+                }
+            }
+            Event::PointerLeave => {
+                app.pointer = None;
+                app.controls_hover = None;
+                let panel = app
+                    .menu
+                    .as_ref()
+                    .map(|state| menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                if let Some(state) = app.menu.as_mut() {
+                    state.menu.hover_at(panel, None, theme);
+                }
+            }
+            Event::Key(key) if key.state == ButtonState::Pressed => {
+                if key.keysym == KEY_ESCAPE {
+                    app.menu = None;
+                    break;
+                }
+                let panel = app
+                    .menu
+                    .as_ref()
+                    .map(|state| menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                let activated = app
+                    .menu
+                    .as_mut()
+                    .and_then(|state| state.menu.handle_key(key, panel, theme));
+                if let Some(index) = activated {
+                    app.run_menu(index);
+                    break;
+                }
+            }
+            Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
+            _ => {}
+        }
+    }
+}
+
+fn handle_date_menu_events(
+    app: &mut App,
+    events: &[Event],
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
+    let Some(kind) = app.date_menu.as_ref().map(|state| state.kind) else {
+        return;
+    };
+    for event in events {
+        match event {
+            Event::PointerButton(button)
+                if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
+            {
+                let pos = button.position;
+                let panel = app
+                    .date_menu
+                    .as_ref()
+                    .map(|state| date_menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                let activated = app
+                    .date_menu
+                    .as_mut()
+                    .and_then(|state| state.menu.click_at(panel, pos, theme));
+                if let Some(index) = activated {
+                    app.apply_date_choice(kind, index);
+                } else if !panel.contains(pos) {
+                    app.date_menu = None;
+                }
+            }
+            Event::PointerMotion { position, .. } => {
+                app.pointer = Some(*position);
+                let panel = app
+                    .date_menu
+                    .as_ref()
+                    .map(|state| date_menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                if let Some(state) = app.date_menu.as_mut() {
+                    state.menu.hover_at(panel, Some(*position), theme);
+                }
+            }
+            Event::PointerLeave => {
+                app.pointer = None;
+                let panel = app
+                    .date_menu
+                    .as_ref()
+                    .map(|state| date_menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                if let Some(state) = app.date_menu.as_mut() {
+                    state.menu.hover_at(panel, None, theme);
+                }
+            }
+            Event::Key(key) if key.state == ButtonState::Pressed => {
+                if key.keysym == KEY_ESCAPE {
+                    app.date_menu = None;
+                    break;
+                }
+                let panel = app
+                    .date_menu
+                    .as_ref()
+                    .map(|state| date_menu_panel(state, size, theme, text))
+                    .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0));
+                let activated = app
+                    .date_menu
+                    .as_mut()
+                    .and_then(|state| state.menu.handle_key(key, panel, theme));
+                if let Some(index) = activated {
+                    app.apply_date_choice(kind, index);
+                    break;
+                }
+            }
             Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
             _ => {}
         }
@@ -2175,6 +2945,9 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
         0x74 if app.tab == Tab::Calendar => app.go_today(), // t
         0x6e if app.tab == Tab::Calendar => app.open_new_event(), // n
         0x71 if key.modifiers.ctrl => app.pending_close = true, // Ctrl+Q
+        0x2c if key.modifiers.ctrl => app.set_tab(Tab::Settings), // Ctrl+,
+        0x3f => app.shortcuts_open = true,                  // ?
+        KEY_F1 => app.about_open = true,                    // F1
         KEY_LEFT if app.tab == Tab::Calendar => app.month_prev(),
         KEY_RIGHT if app.tab == Tab::Calendar => app.month_next(),
         _ => {}
@@ -2520,5 +3293,60 @@ mod tests {
         });
         handle_events(&mut app, &[event], size, &theme, &text);
         assert!(app.picker.is_some());
+    }
+
+    #[test]
+    fn menu_button_opens_and_escape_closes() {
+        let mut app = app();
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1120.0, 760.0);
+        let mut scene = Scene::new();
+        paint(&mut app, &mut scene, size, &theme, &text);
+        let anchor = menu_anchor(&app, size, &theme, &text);
+        let click = Event::PointerButton(libluna_core::PointerEvent {
+            position: anchor.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: libluna_core::Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert!(app.menu.is_some());
+        let escape = Event::Key(KeyEvent {
+            keysym: KEY_ESCAPE,
+            keycode: 0,
+            text: None,
+            state: ButtonState::Pressed,
+            modifiers: libluna_core::Modifiers::NONE,
+            repeat: false,
+        });
+        handle_events(&mut app, &[escape], size, &theme, &text);
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn info_modals_close_with_escape() {
+        let mut app = app();
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1120.0, 760.0);
+        let escape = Event::Key(KeyEvent {
+            keysym: KEY_ESCAPE,
+            keycode: 0,
+            text: None,
+            state: ButtonState::Pressed,
+            modifiers: libluna_core::Modifiers::NONE,
+            repeat: false,
+        });
+        app.about_open = true;
+        let mut scene = Scene::new();
+        paint(&mut app, &mut scene, size, &theme, &text);
+        handle_events(&mut app, &[escape.clone()], size, &theme, &text);
+        assert!(!app.about_open);
+        app.shortcuts_open = true;
+        let mut scene = Scene::new();
+        paint(&mut app, &mut scene, size, &theme, &text);
+        handle_events(&mut app, &[escape], size, &theme, &text);
+        assert!(!app.shortcuts_open);
     }
 }
